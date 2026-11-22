@@ -1,33 +1,36 @@
 # IMPLEMENTATION_PLAN — 현재 진행 작업
 
 > 임시/단기 문서. 작업이 끝나면 내용을 비우고(또는 `archive/`로 이동) 다음 작업으로 교체한다.
-> 작성 순서: PRD → SPEC → ARCHITECTURE → 이 문서, **각 문서마다 사용자 승인**. 이 문서 승인 후 코딩 시작.
+> 이전 작업(화답송 악보 폐지·서식 보존, 2026-11-17~18)은 `archive/IMPLEMENTATION_PLAN_20261118_화답송.md`로 이동.
 
-## 진행 중: 성인미사 화답송 악보 폐지 (2026-11-17, 사용자 승인: SPEC 승인 + ARCH/PLAN 면제·즉시 개발)
+## 진행 중: 주님 성탄 대축일(12/25) 전례 선택 (2026-11-21)
 
-명세: `SPECS/SPEC_성인미사.md` §2.1·2.2·2.3·2.4. 설계: `ARCHITECTURE.md` §2.1. 경량 경로(TDD→독립 리뷰→검증→문서동기화).
+명세: `SPECS/SPEC_성탄대축일.md`(승인). 설계: `ARCHITECTURE.md` §2.6(승인). 사용자가 PLAN 승인 절차를 생략하고 곧바로
+자동 파이프라인 진행을 명시적으로 허용했다(2026-11-21). 커밋은 하지 않고 사용자에게 묻는다. 모든 서브에이전트 Sonnet.
 
 ### 단계별 체크리스트
-- [x] 1. 프로그레션 테스트 선작성(`tests/test_missa_progression.py`, 접두 `test_nopsalm_`) — 아래 행동 목록, red 확인
-- [x] 2. `missa_content_updaters.py` `update_화답송` 단순화(주일 분기·악보 인자 제거)
-- [x] 3. `missa_to_ppt.py` `--화답송` 인자·악보 PPT 탐색·사진 입력·경고 출력 제거
-- [x] 4. `missa_gui.py` 화답송 악보 행·`화답송_pptx` browse 키·14.화답송 악보 기본폴더·미선택 확인 팝업 제거, 옛 키 무시
-- [x] 5. 기존 테스트(악보 의존) 갱신/폐지, `tools/build_dist_zip.py` 화이트리스트는 보존 모듈이라 유지
-- [x] 6. 독립 리뷰 → 관련 테스트 → 전체 pytest 1회 → 문서 동기화(운영자 README·module-notes·CLAUDE.md) → 하네스 변경 이력 해당 없음
+- [x] 1. 프로그레션 테스트 선작성(`tests/test_missa_progression.py`, 접두 `test_xmas_`) — red 확인
+- [x] 2. `missa_to_json.py`: `LITURGY_SITE_LABEL`, `fetch_html(date_str, liturgy=None)`(목록 `a.missaList`에서 전례 상세 URL 탐색)
+- [x] 3. `missa_gui.py`: `output_folder_key(..., liturgy=None)`, `_log_dir_for` 연동, `is_christmas_date()`, `_ask_liturgy_popup()`
+- [x] 4. `missa_to_ppt.py`: `resolve_mass_flags`의 `is_christmas`·`copy_hymn_scores` 확장, `is_sunday_mass` 직접 호출부 플래그 치환,
+      필수 악보 검증(2차봉헌 제외 규칙), `--전례` 인자·`parse_args` 반환값·`_run_gui_mode`/`main()` 배선·`get_json_data`/폴더 키 전달·재실행 커맨드
+- [x] 5. 기존 테스트의 `parse_args` 언패킹·팝업 모킹 갱신(규칙 20), 12/25 아닌 날짜 회귀 불변 확인
+- [x] 6. 독립 코드 리뷰 → 관련 테스트(선택 실행) → 전체 pytest 1회 → 프로그레션 승격 → 문서 동기화(README 운영자·module-notes·CLAUDE.md 필요 시)
+
+### 추가 발견·수정 (2026-11-21, 성탄 템플릿 실출력 검증)
+- 성탄 밤 템플릿으로 생성하니 독서·복음 본문 9장이 PowerPoint에서 빈 슬라이드로 읽힘 → 원인: `missa_reading_layout._orange_run/_white_run`의
+  fill 삽입 위치(effectLst 앞 위반). `_set_rpr_fill`로 수정, `test_rprorder_*` 15개, CLAUDE.md 규칙 30·pitfalls 로그 추가.
+- 템플릿 2종(성탄시기 폴더의 밤_20251224·낮 미사)은 `find_sections()` 전 구간 정상 인식(2차봉헌·삼종기도 없음).
 
 ### 테스트 대상 행동
-1. 주일(is_calendar_sunday) 미사에서도 화답송 슬라이드는 절 수만큼 텍스트 슬라이드이며 악보 슬라이드가 없다(후렴 ◎ 표시).
-2. `update_화답송` 시그니처에 악보 경로/`is_sunday` 인자가 없다.
-3. CLI 파서에 `--화답송`이 없고, 날짜 폴더의 `화답송 악보*.pptx`가 있어도 사용되지 않는다.
-4. 첫 팝업(성인)에 화답송 악보 행이 없고 미선택 확인 팝업이 뜨지 않는다. 청년 팝업은 변화 없음.
-5. config에 옛 `화답송_pptx`/`last_psalm_dir`가 있어도 오류 없이 무시된다.
-6. 청년 성가 PDF 모듈(`missa_psalm_score_image` import)은 정상 동작.
-
-## 추가 작업: 화답송 서식 보존·넘침 보정 (2026-11-18, 11월 주일 3개 PPT 육안 검수 결과)
-
-명세: `SPECS/SPEC_성인미사.md` §화답송 "서식 원칙". 사용자 결정: ○ 템플릿 구성 그대로(라벨 30+본문 32) / 줄간격 1.0 먼저 후 ○ 본문 축소(하한 16pt) / COM 실측 검증 상시 / CLAUDE.md 함정 규칙+pitfalls 로그.
-- [x] 1. 재현·원인 측정(11/8 슬라이드 50: `_adjust_fit_if_needed`가 ◎·○ 전 run을 일괄 36pt+줄간격 1.0으로 덮어씀, `_set_화답송_content_text`가 ○ 단락을 첫 run 서식으로 통일해 본문 32→30pt) + 평일/청년에서 안 보이던 이유 확인
-- [x] 2. 프로그레션 테스트 선작성(`test_psalmfmt_`): 템플릿 run 크기 보존, 조정 시 ◎ 불변·○ 라벨 불변·본문만 축소, 줄간격 순서
-- [x] 3. `_set_화답송_content_text`(라벨/본문 run 구분 복제)·화답송 전용 넘침 보정 구현(실측 COM 기반)
-- [x] 4. 생성 직후 COM 실측 검증(화답송 슬라이드 하단이 슬라이드 높이 초과 시 경고) 추가
-- [x] 5. 독립 리뷰 → 관련 테스트 → 11/8·11/15·11/22 재생성 → PowerPoint 열어 실측·이미지 확인 → CLAUDE.md 규칙/pitfalls 로그/ module-notes 동기화
+1. `output_folder_key('20261225','adult','밤미사') == '20261225_밤미사'`, `liturgy=None`이면 기존 값(성인 `20261225`, 청년 `..._youth`) 불변.
+2. `resolve_mass_flags('adult','20261225')`(금요일): copy_hymn_scores=True, include_2차봉헌=False, use_weekday_display=True, is_christmas=True.
+3. `resolve_mass_flags('adult','20331225')`(일요일): copy_hymn_scores=True, include_2차봉헌=True, use_weekday_display=False.
+4. 12/25 아닌 날짜(평일 20261224, 주일 20261220)와 청년 12/25의 플래그가 변경 전과 동일하고 is_christmas=False.
+5. `fetch_html(date, liturgy)`가 고정 HTML 샘플(전례 목록 3개)에서 올바른 상세 URL을 요청한다(네트워크 모킹). 라벨이 없으면 전례명을 담은 오류.
+6. `is_christmas_date('20261225')`는 True, 다른 날짜는 False.
+7. `get_json_data(..., liturgy='낮미사')`가 `output/20261225_낮미사/`에 JSON을 저장하고 세 전례가 서로 덮어쓰지 않는다.
+8. CLI: `--전례` 지정 시 해당 전례로 진행 / 12/25 성인 생략+비`--test` → `_ask_liturgy_popup` 호출 / `--test` 생략 → 오류 종료 / 12/25 아님·청년 → 무시+경고.
+9. 필수 성가 번호·악보 검증: 12/25 평일은 4종(2차봉헌 불요), 일요일 12/25는 5종, 악보 복사 경로(copy_scores=True) 사용.
+10. 전례 선택 팝업 취소 시 `_run_gui_mode`가 `sys.exit(0)`로 종료(PPT 미생성). 12/25 아니면 팝업 미호출.
+11. 재실행 CLI 커맨드에 `--전례 {liturgy}`가 포함되고 liturgy 없으면 기존 문자열과 동일.

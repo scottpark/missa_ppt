@@ -21,6 +21,11 @@ CLI 인자 파싱(`parse_args`)·파일 탐색(`find_files`)·JSON 로드(`get_j
 진행 창 첫머리 5초 라벨)로 간다. `_build_arg_parser()`가 인자 정의를 `parse_args()`와 공유한다(상세는
 `docs/ARCHITECTURE.md` §1).
 
+**성탄 대축일(2026-11-21)**: 성인 + 12/25일 때만 `liturgy`(밤미사/새벽미사/낮미사)를 `parse_args`(`--전례`, 반환 7-튜플)·`_run_gui_mode`
+(날짜 확정 직후 `_ask_liturgy_popup`)·`main()`·`get_json_data`·`find_files`·`output_folder_key(..., liturgy)`로 전달한다. `resolve_mass_flags`는
+`is_christmas`를 추가하고 `copy_hymn_scores`만 확장한다(상세 `ARCHITECTURE.md` §2.6, 명세 `SPECS/SPEC_성탄대축일.md`).
+필수 악보 검증은 `_missing_score_labels`(2차봉헌 불요 시 제외). `missa_to_json.fetch_html(date, liturgy)`가 목록 `a.missaList`에서 전례 상세 URL을 찾는다.
+
 ## `missa_ooxml_utils.py` — OOXML 저수준 프리미티브
 
 슬라이드/도형 복사·rId 매핑·배경 상속·텍스트런 조작. 프로젝트 내부 의존성이 없는 leaf
@@ -163,3 +168,4 @@ Pillow 추정 줄 수를 실제 PowerPoint COM 자동화로 검증. `Application
 | 2026-10-06 | `harness:harness` 스킬 절차(Phase 0 감사·7-2 피드백→대상 매핑·7-3 이력·7-5 유지보수)로 같은 날 앞선 변경을 **소급 점검**. 감사: 에이전트 4·스킬 6이 CLAUDE.md 구성과 일치(drift 없음), 잔존 `opus` 지정 없음. 매핑: ①문서 체계·승인 게이트→`mass-ppt-dev`(워크플로우)·`docs-sync`(스킬)·글로벌/프로젝트 CLAUDE.md ②Sonnet 기본→에이전트 4종 frontmatter·스킬 내 서브에이전트 호출 ③이력 기록 의무→프로젝트 CLAUDE.md·mass-ppt-dev·docs-sync. 보완: (a) 글로벌 `~/.claude/CLAUDE.md`에 "하네스 요청은 `harness:harness` 스킬 선호출" 규칙 추가, (b) `mass-ppt-dev` Phase 8에 피드백 요청 단계(진화 7-1) 추가. **편차 기록**: 스킬 기본값은 모든 에이전트 `model: "opus"`이나 사용자 지시(Sonnet 기본)를 따름; 변경 이력 위치는 스킬 기본(CLAUDE.md 표)과 달리 이 문서 표(사용자 지정) | 글로벌 CLAUDE.md, mass-ppt-dev/SKILL.md | 같은 날 앞선 하네스 변경을 harness 스킬 없이 직접 수정해 감사·매핑·이력 절차가 누락됨(사용자 지적) — 원인: 요청 문구("하네스 개선")에 스킬을 호출하지 않고 파일 직접 수정으로 처리, 스킬 선호출 규칙이 없었음 |
 | 2026-10-06 | `harness:harness` 스킬 절차(Phase 0 감사→7-5 유지보수)로 하네스 플러그인(`~/.claude/plugins/cache/harness-marketplace/harness/1.2.0`)의 에이전트 모델 기본값을 `opus`→`sonnet`으로 변경(SKILL.md 모델 설정·체크리스트, references/agent-design-patterns.md·orchestrator-template.md). 프로젝트 에이전트 4종·`mass-ppt-dev`는 이미 sonnet이라 변경 없음(감사 확인). 앞선 행의 "스킬 기본값과 편차" 중 모델 편차는 해소됨. 주의: 플러그인 캐시 수정이라 플러그인 업데이트 시 덮어써질 수 있어 글로벌 `~/.claude/CLAUDE.md`의 Sonnet 규칙을 유지(이중 안전장치) | 하네스 플러그인 1.2.0 | 사용자 요청: 하네스에서 모든 에이전트를 Opus로 설정하는 것을 Sonnet으로 변경 |
 | 2026-10-18 | `harness:harness` 스킬 절차(Phase 0 감사→7-5)로 **"질문 선행" 단계 도입**: 새 기능/변경 요구 시 ①옵션(권장안 첫 번째) 포함 열린 질문(AskUserQuestion)→②답변→③답변 반영한 요구사항·SPEC 작성(확정 결정 기록, 열린 질문 잔존 금지)→④사용자 리뷰. 감사: 에이전트 4·스킬 6 구성 drift 없음. 매핑: 워크플로우 순서 변경→`mass-ppt-dev`(Phase A 0단계 신설)·harness 스킬 Phase 0-A(local-marketplaces/harness-custom)·글로벌 `~/.claude/CLAUDE.md`(문서 체계 + 플러그인 변경 이력 표). **편차 없음**(모델 Sonnet 유지) | `mass-ppt-dev/SKILL.md`, harness SKILL.md, 글로벌 CLAUDE.md, 프로젝트 CLAUDE.md | 스펙 문서 끝에 열린 질문을 남기고 리뷰를 요청하던 방식이 번거롭다는 사용자 요청 |
+| 2026-11-22 | 프롬프트 감사(prompt-audit, 대상 모델 Sonnet 5.5) 결과 반영: 리팩터링 후 낡은 포인터 정정(`find_sections` 위치 `missa_sections.py`, ARCHITECTURE 절 번호 §1.9/§3.4, 삭제된 테스트 파일명, 없어진 심볼 `max_adjust`/`_MAX_SWEEPS`, `missa_to_ppt.py` 줄 수), architect 배경 서술을 현재 지원 범위로 갱신, 전체 pytest는 specialist가 돌리지 않고 qa가 최종 게이트 1회로 통일, ooxml-pitfalls에 rPr fill 순서 항목(8) 추가·exe 전제 문구 정리, docs-sync 이전 버전 전제 문구 삭제 | `ppt-ooxml-specialist`·`mass-template-architect` 에이전트, `ooxml-pitfalls`·`boundary-verification`·`mass-template-analysis`·`tdd-progression-testing`·`docs-sync`·`mass-ppt-dev` 스킬 | 에이전트·스킬 문구가 현재 코드·문서 구조·전체 pytest 정책과 어긋나 잘못된 경로·명령으로 안내하던 문제 |

@@ -26,11 +26,30 @@ OUTPUT_KEY_MAP = {
 }
 
 
-def fetch_html(date_str: str) -> str:
-    url = BASE_URL + date_str
+# 12/25 페이지는 전례 3개를 a.missaList 링크로만 노출한다(기본 표시는 밤 미사). 상세 번호(idx)는
+# 해마다 달라 하드코딩할 수 없으므로 링크 텍스트의 라벨로 찾는다.
+LITURGY_SITE_LABEL = {"밤미사": "밤 미사", "새벽미사": "새벽 미사", "낮미사": "낮 미사"}
+
+
+def _get_html(url: str) -> str:
     resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
     resp.raise_for_status()
     return resp.text
+
+
+def fetch_html(date_str: str, liturgy: str = None) -> str:
+    html = _get_html(BASE_URL + date_str)
+    if liturgy is None:
+        return html
+    from urllib.parse import urljoin
+    label = LITURGY_SITE_LABEL.get(liturgy, liturgy)
+    # 사이트 표기 공백('밤 미사'/'밤미사')이 바뀌어도 찾도록 공백을 모두 제거하고 비교한다.
+    key = "".join(label.split())
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.select("a.missaList"):
+        if key in "".join(a.get_text().split()) and a.get("href"):
+            return _get_html(urljoin(BASE_URL, a["href"]))
+    raise ValueError(f"{date_str} 페이지에서 '{liturgy}'({label}) 전례 링크를 찾지 못했습니다.")
 
 
 def truncate_psalm_title(title: str) -> str:

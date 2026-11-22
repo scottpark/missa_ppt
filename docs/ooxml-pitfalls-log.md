@@ -792,3 +792,32 @@ COM 실측으로 슬라이드 79는 9줄(L8 '성경에서 이 말씀을 읽어 �
 같은 결함이 평일 템플릿에도 잠복해 있었으나(박스가 위쪽이라 조정이 덜 걸림) 드러나지 않았다. 화답송은 `_fit_화답송_verse_to_slide`
 (COM 실측·○ 본문만 축소)로 교체했고, 복음환호송·영성체송은 아직 옛 함수를 쓴다(후속 과제).
 
+
+## rPr에 fill을 다시 넣을 때는 'font 태그 앞'이 아니라 'a:ln 바로 뒤'에 (2026-11-21)
+`<a:rPr>` 자식 순서는 `ln → fill(solidFill 등) → effectLst/effectDag → highlight → uLnTx/uLn → uFillTx/uFill → latin → ea → cs → sym →
+hlinkClick → hlinkMouseOver → rtl → extLst`다. 독서·복음 본문 run에 오렌지/흰색을 입히던 `_orange_run`/`_white_run`은 기존 fill을 지운 뒤
+"첫 font 태그(latin/ea/cs/sym) 앞"에 새 fill을 넣었는데, 성탄 밤미사 템플릿의 rPr가 `solidFill → effectLst → latin` 순서라 fill 삭제 후
+삽입 결과가 `effectLst → solidFill → latin`이 되어 스키마를 위반했다. fill은 `a:ln`이 있으면 그 바로 뒤, 없으면 맨 앞에 넣는다(`_set_rpr_fill`).
+
+**발견 경위 (2026-11-21):** 밤미사 결과 PPT의 제1독서(38~40)·제2독서(48,49)·복음(54~57) 본문 9장을 PowerPoint COM이 'Title Slide' 빈
+슬라이드로 읽었다. python-pptx로는 정상 텍스트였고 `validate_pptx_structure()`도 통과해 구조 검증으로는 잡히지 않았다 — 순서 위반은
+PowerPoint에서 열어 봐야 드러난다. 낮미사 템플릿은 rPr에 effectLst가 없어 증상이 없던 잠재 버그였다. 확인은 결과 pptx를 COM으로 열어
+슬라이드별 `CustomLayout.Name`/텍스트를 python-pptx와 비교한다. 같은 패턴(fill 삽입 위치를 font 태그 기준으로 잡는 곳)을 grep했으나
+다른 모듈에는 없었다(`missa_ooxml_utils`의 ◎ run은 새 rPr에 fill을 먼저 넣고 font를 append하는 정상 순서).
+
+## PowerPoint COM은 사용자 인스턴스에 붙을 수 있다 (2026-11-18)
+
+`Dispatch`는 사용자가 이미 열어 둔 PowerPoint에 붙을 수 있다. 우리가 띄운 인스턴스
+(`ppt_com_verify._we_launched_app`)이고 열린 문서가 0개로 확인될 때만 `Quit()`한다.
+불확실하면 종료하지 않는다. 사용자의 작업 중인 창을 닫는 것이 좀비 프로세스를 남기는 것보다 해롭다.
+
+## 라벨/탭/본문 run 경계는 인덱스가 아니라 탭 run 위치로 찾는다 — ○ 줄만 고치고 ◎ 줄을 놔두면 재발한다 (2026-11-23)
+
+`update_복음환호송`의 ○ 구절 줄은 2026-09-26(청년 템플릿 50번) 때 탭 run 위치로 본문을 찾도록 고쳤지만, ◎ 알렐루야 줄은
+"`◎`,` `,본문,구두점" 4-run 또는 "`◎ `,본문,구두점" 3-run 인덱스 가정을 그대로 뒀다. 성탄 밤미사 템플릿은 `◎`,` `,`\t`,`알렐루야`
+(탭이 별도 run, 구두점 run 없음)라 `new_runs[2]`(탭 run)에 본문이, `new_runs[3]`(본문 run)에 '.'이 들어갔다. 결과: 탭이 사라지고
+'알렐루야'가 라벨 서식(대한 24pt)으로, '.'만 본문 서식(바탕 36pt, spc 1500)으로 렌더링됐다(밤미사 출력 56쪽). 3-run 경로는 같은 이유로
+마지막 ◎ 줄에서도 탭 run을 덮어썼다.
+
+수정: ◎ 줄도 탭 run을 찾아 그 다음 run을 본문으로 쓰고, 구두점 run이 따로 없으면 본문 run 끝에 붙인다. 탭 run이 없는 기존 3·4-run 구조는
+그대로 동작한다. 같은 분기가 있는 곳을 고칠 때는 형제 분기(○/◎, 첫/마지막)를 한꺼번에 점검한다.

@@ -5,9 +5,9 @@ description: "missa_ppt에서 코드 구현 완료 후 docs/SPECS/ · docs/ARCHI
 
 # Docs Sync — 구현 후 문서-코드 정합성 확인
 
-문서 체계(2026-10-06~): `docs/PRD.md`(한 장) · `docs/SPECS/SPEC_*.md`(기능별) · `docs/ARCHITECTURE.md`
+문서 체계: `docs/PRD.md`(한 장) · `docs/SPECS/SPEC_*.md`(기능별) · `docs/ARCHITECTURE.md`
 (구조·기술 사양) · `docs/IMPLEMENTATION_PLAN.md`(진행 중 작업, 임시). 버전 번호 없이 항상 최신 상태를 유지하며,
-변경 이력은 git 커밋 이력이 대신한다(옛 "부록: 변경 이력"과 `archive/legacy-2026-10-06/`의 변경이력 파일은 과거 기록).
+변경 이력은 git 커밋 이력이 대신한다.
 
 **원칙: 요구사항 변경은 코드보다 문서가 먼저**(PRD/SPEC → ARCHITECTURE → PLAN, 각 사용자 승인; `mass-ppt-dev` Phase A).
 이 스킬은 승인된 문서대로 구현된 뒤 **구현 중 생긴 차이**를 정합시키는 단계다. 승인된 SPEC과 코드가 어긋나면

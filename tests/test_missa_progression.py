@@ -617,13 +617,13 @@ def test_공지사항_08_cli_rejects_non_pptx(monkeypatch):
 
 
 def test_공지사항_08b_cli_accepts_pptx_into_5tuple(monkeypatch):
-    """[CLI 통과] .pptx면 parse_args가 6-튜플을 반환하고 4번째가 공지사항 경로다
+    """[CLI 통과] .pptx면 parse_args가 7-튜플(끝에 liturgy)을 반환하고 4번째가 공지사항 경로다
     (2026-11-17 --화답송 폐지로 3번째 자리가 사라져 한 칸씩 당겨졌다)."""
     monkeypatch.setattr(
         "sys.argv", ["missa_to_ppt.py", "20260712", "--공지사항", "notice.pptx", "--test"]
     )
     result = mtp.parse_args()
-    assert len(result) == 6
+    assert len(result) == 7
     assert result[3] == "notice.pptx"
 
 
@@ -631,7 +631,7 @@ def test_공지사항_08c_cli_default_none(monkeypatch):
     """[CLI 기본값] --공지사항 미지정이면 4번째가 None(선택 입력)."""
     monkeypatch.setattr("sys.argv", ["missa_to_ppt.py", "20260712", "--test"])
     result = mtp.parse_args()
-    assert len(result) == 6
+    assert len(result) == 7
     assert result[3] is None
 
 
@@ -3721,3 +3721,699 @@ def test_psalmfmt_real_powerpoint_no_overflow_on_nov8(tmp_path):
         assert bottom_pt <= limit_pt + 0.5, (slide_no, bottom_pt, limit_pt)
     for _slide, sh in _psalmfmt_shapes(prs, mtp_.find_sections(prs)):
         assert {sz for _t, sz in _psalmfmt_para_sizes(sh.text_frame.paragraphs[0])} == {3700}
+
+
+# ===========================================================================
+# 주님 성탄 대축일(12/25) 전례 선택 (2026-11-21, SPEC_성탄대축일.md · ARCHITECTURE §2.6)
+# liturgy(None|밤미사|새벽미사|낮미사) 한 값이 폴더 키·크롤링·플래그·CLI/GUI까지 흐른다.
+# 12/25가 아니거나 청년미사이면 liturgy=None이라 기존 경로가 불변이어야 한다.
+# ===========================================================================
+import json as _xmas_json  # noqa: E402
+import shutil as _xmas_shutil  # noqa: E402
+
+import missa_gui as _xmas_gui  # noqa: E402
+import missa_to_json as _xmas_m2j  # noqa: E402
+
+_XMAS_HTML = (
+    '<html><body><div>'
+    '<a href="/DailyMissa/20261225/16525" class="missaList highlight" idx="16525">[백] 주님 성탄 대축일 - 밤 미사</a>'
+    '<a href="/DailyMissa/20261225/16526" class="missaList" idx="16526">[백] 주님 성탄 대축일 - 새벽 미사</a>'
+    '<a href="/DailyMissa/20261225/16527" class="missaList" idx="16527">[백] 주님 성탄 대축일 - 낮 미사</a>'
+    '</div></body></html>'
+)
+
+
+class _XmasResp:
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        pass
+
+
+def _xmas_fake_get(monkeypatch, pages=None):
+    urls = []
+
+    def _get(url, **kw):
+        urls.append(url)
+        return _XmasResp((pages or {}).get(url, _XMAS_HTML))
+
+    monkeypatch.setattr(_xmas_m2j.requests, "get", _get)
+    return urls
+
+
+# --- 1. 폴더 키 -------------------------------------------------------------
+
+def test_xmas_folder_key_with_liturgy():
+    assert _xmas_gui.output_folder_key("20261225", "adult", "밤미사") == "20261225_밤미사"
+    assert _xmas_gui.output_folder_key("20261225", "adult", "새벽미사") == "20261225_새벽미사"
+    assert _xmas_gui.output_folder_key("20261225", "adult", "낮미사") == "20261225_낮미사"
+
+
+def test_xmas_folder_key_without_liturgy_unchanged():
+    assert _xmas_gui.output_folder_key("20261225", "adult") == "20261225"
+    assert _xmas_gui.output_folder_key("20261225", "adult", None) == "20261225"
+    assert _xmas_gui.output_folder_key("20261225", "youth") == "20261225_youth"
+
+
+def test_xmas_log_dir_follows_output_key():
+    assert _xmas_gui._log_dir_for("20261225", "20261225_밤미사") == Path("output") / "20261225_밤미사" / "log"
+
+
+# --- 2~4. 플래그 ------------------------------------------------------------
+
+def test_xmas_flags_weekday_christmas():
+    f = mtp.resolve_mass_flags("adult", "20261225")  # 금요일
+    assert f["is_christmas"] is True
+    assert f["copy_hymn_scores"] is True
+    assert f["include_2차봉헌"] is False
+    assert f["use_weekday_display"] is True
+
+
+def test_xmas_flags_sunday_christmas_same_as_regular_sunday():
+    f = mtp.resolve_mass_flags("adult", "20331225")  # 일요일
+    assert f["is_christmas"] is True
+    assert f["copy_hymn_scores"] is True
+    assert f["include_2차봉헌"] is True
+    assert f["use_weekday_display"] is False
+
+
+def test_xmas_flags_non_christmas_unchanged():
+    wk = mtp.resolve_mass_flags("adult", "20261224")
+    assert wk == {"is_calendar_sunday": False, "use_weekday_display": True,
+                  "include_2차봉헌": False, "copy_hymn_scores": False, "is_christmas": False}
+    sun = mtp.resolve_mass_flags("adult", "20261220")
+    assert sun == {"is_calendar_sunday": True, "use_weekday_display": False,
+                   "include_2차봉헌": True, "copy_hymn_scores": True, "is_christmas": False}
+
+
+def test_xmas_flags_youth_christmas_not_christmas():
+    f = mtp.resolve_mass_flags("youth", "20261225")
+    assert f["is_christmas"] is False
+    assert (f["use_weekday_display"], f["include_2차봉헌"], f["copy_hymn_scores"]) == (True, True, True)
+
+
+# --- 5. 크롤러 --------------------------------------------------------------
+
+def test_xmas_site_labels():
+    assert _xmas_m2j.LITURGY_SITE_LABEL == {"밤미사": "밤 미사", "새벽미사": "새벽 미사", "낮미사": "낮 미사"}
+
+
+@pytest.mark.parametrize("liturgy,idx", [("밤미사", "16525"), ("새벽미사", "16526"), ("낮미사", "16527")])
+def test_xmas_fetch_html_follows_liturgy_link(monkeypatch, liturgy, idx):
+    detail = f"https://missa.cbck.or.kr/DailyMissa/20261225/{idx}"
+    urls = _xmas_fake_get(monkeypatch, {detail: "DETAIL-" + idx})
+    out = _xmas_m2j.fetch_html("20261225", liturgy)
+    assert out == "DETAIL-" + idx
+    assert urls == ["https://missa.cbck.or.kr/DailyMissa/20261225", detail]
+
+
+def test_xmas_fetch_html_without_liturgy_single_request(monkeypatch):
+    urls = _xmas_fake_get(monkeypatch)
+    _xmas_m2j.fetch_html("20260712")
+    assert urls == ["https://missa.cbck.or.kr/DailyMissa/20260712"]
+
+
+def test_xmas_fetch_html_missing_label_raises_with_liturgy_name(monkeypatch):
+    _xmas_fake_get(monkeypatch, {"https://missa.cbck.or.kr/DailyMissa/20261225":
+                                 '<a class="missaList" href="/DailyMissa/20261225/1">[백] 주님 성탄 대축일 - 밤 미사</a>'})
+    with pytest.raises(Exception) as ei:
+        _xmas_m2j.fetch_html("20261225", "낮미사")
+    assert "낮미사" in str(ei.value) or "낮 미사" in str(ei.value)
+
+
+# --- 6. 12/25 판정 ----------------------------------------------------------
+
+def test_xmas_is_christmas_date():
+    assert _xmas_gui.is_christmas_date("20261225") is True
+    assert _xmas_gui.is_christmas_date("20331225") is True
+    assert _xmas_gui.is_christmas_date("20261224") is False
+    assert _xmas_gui.is_christmas_date("20261226") is False
+    assert _xmas_gui.is_christmas_date("20251125") is False
+
+
+def test_xmas_ask_liturgy_popup_exists():
+    assert callable(_xmas_gui._ask_liturgy_popup)
+
+
+# --- 7. JSON 캐시가 전례별 폴더로 분리 ---------------------------------------
+
+def test_xmas_get_json_data_separate_folders(monkeypatch, tmp_path):
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+    calls = []
+
+    def _fetch(d, liturgy=None):
+        calls.append((d, liturgy))
+        return f"html-{liturgy}"
+
+    monkeypatch.setattr(_xmas_m2j, "fetch_html", _fetch)
+    monkeypatch.setattr(_xmas_m2j, "parse_missa", lambda html, d: {"liturgy": html, "date": d})
+    for lit in ("밤미사", "새벽미사", "낮미사"):
+        data = mtp.get_json_data("20261225", mass_type="adult", input_date_str="20261225", liturgy=lit)
+        assert data["liturgy"] == f"html-{lit}"
+        assert (tmp_path / f"20261225_{lit}" / "missa_20261225.json").is_file()
+    assert not (tmp_path / "20261225").exists()
+    assert [c[1] for c in calls] == ["밤미사", "새벽미사", "낮미사"]
+
+
+def test_xmas_get_json_data_without_liturgy_keeps_old_fetch_signature(monkeypatch, tmp_path):
+    """liturgy=None이면 fetch_html을 날짜 한 인자로만 부른다(기존 모킹/호출 불변)."""
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+    monkeypatch.setattr(_xmas_m2j, "fetch_html", lambda d: "html")
+    monkeypatch.setattr(_xmas_m2j, "parse_missa", lambda html, d: {"liturgy": "x", "date": d})
+    mtp.get_json_data("20260712")
+    assert (tmp_path / "20260712" / "missa_20260712.json").is_file()
+
+
+# --- 8. CLI -----------------------------------------------------------------
+
+def _xmas_argv(monkeypatch, *args):
+    monkeypatch.setattr("sys.argv", ["missa_to_ppt.py", *args])
+
+
+def test_xmas_cli_liturgy_given_returned_last(monkeypatch):
+    _xmas_argv(monkeypatch, "20261225", "--전례", "낮미사", "--test")
+    result = mtp.parse_args()
+    assert len(result) == 7
+    assert result[-1] == "낮미사"
+
+
+def test_xmas_cli_invalid_liturgy_rejected(monkeypatch):
+    _xmas_argv(monkeypatch, "20261225", "--전례", "저녁미사", "--test")
+    with pytest.raises(SystemExit):
+        mtp.parse_args()
+
+
+def test_xmas_cli_omitted_asks_popup(monkeypatch):
+    asked = []
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", lambda: (asked.append(1), "새벽미사")[1])
+    _xmas_argv(monkeypatch, "20261225", "--입당", "1", "--봉헌", "2", "--성체", "3", "--파견", "4")
+    result = mtp.parse_args()
+    assert asked == [1]
+    assert result[-1] == "새벽미사"
+
+
+def test_xmas_cli_popup_cancel_exits_zero(monkeypatch):
+    def _cancel():
+        raise RuntimeError("취소")
+
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", _cancel)
+    _xmas_argv(monkeypatch, "20261225", "--입당", "1", "--봉헌", "2", "--성체", "3", "--파견", "4")
+    with pytest.raises(SystemExit) as ei:
+        mtp.parse_args()
+    assert ei.value.code == 0
+
+
+def test_xmas_cli_test_mode_omitted_errors_without_popup(monkeypatch, capsys):
+    def _boom():
+        raise AssertionError("--test에서는 팝업을 띄우면 안 된다")
+
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", _boom)
+    _xmas_argv(monkeypatch, "20261225", "--test")
+    with pytest.raises(SystemExit) as ei:
+        mtp.parse_args()
+    assert ei.value.code not in (0, None)
+    assert "--전례" in capsys.readouterr().err
+
+
+def test_xmas_cli_ignored_with_warning_when_not_christmas(monkeypatch, capsys):
+    _xmas_argv(monkeypatch, "20261224", "--전례", "낮미사", "--test")
+    result = mtp.parse_args()
+    assert result[-1] is None
+    cap = capsys.readouterr()
+    assert "경고" in cap.out + cap.err
+
+
+def test_xmas_cli_ignored_with_warning_for_youth(monkeypatch, capsys):
+    _xmas_argv(monkeypatch, "20261225", "--미사유형", "청년", "--전례", "낮미사", "--test")
+    result = mtp.parse_args()
+    assert result[-1] is None
+    cap = capsys.readouterr()
+    assert "경고" in cap.out + cap.err
+
+
+def test_xmas_cli_no_popup_when_not_christmas_or_youth(monkeypatch):
+    def _boom():
+        raise AssertionError("팝업이 뜨면 안 된다")
+
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", _boom)
+    _xmas_argv(monkeypatch, "20261224", "--test")
+    assert mtp.parse_args()[-1] is None
+    _xmas_argv(monkeypatch, "20261225", "--미사유형", "청년", "--test")
+    assert mtp.parse_args()[-1] is None
+
+
+# --- 9. 필수 번호·악보 검증 -------------------------------------------------
+
+def test_xmas_cli_weekday_christmas_requires_four_hymns(monkeypatch, capsys):
+    _xmas_argv(monkeypatch, "20261225", "--전례", "밤미사", "--입당", "1", "--봉헌", "2", "--성체", "3", "--파견", "4")
+    assert mtp.parse_args()[1]["2차봉헌"] is None  # 4종만으로 통과
+
+
+def test_xmas_cli_sunday_christmas_requires_five_hymns(monkeypatch, capsys):
+    _xmas_argv(monkeypatch, "20331225", "--전례", "밤미사", "--입당", "1", "--봉헌", "2", "--성체", "3", "--파견", "4")
+    with pytest.raises(SystemExit):
+        mtp.parse_args()
+    assert "2차봉헌" in capsys.readouterr().err
+
+
+def test_xmas_cli_error_label_is_christmas(monkeypatch, capsys):
+    _xmas_argv(monkeypatch, "20261225", "--전례", "밤미사", "--입당", "1")
+    with pytest.raises(SystemExit):
+        mtp.parse_args()
+    err = capsys.readouterr().err
+    assert "성탄" in err and "평일미사" not in err
+
+
+def test_xmas_find_files_uses_liturgy_folder_and_copies_scores(monkeypatch, tmp_path):
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+    folder = tmp_path / "20261225_밤미사"
+    folder.mkdir()
+    (folder / "ref.pptx").write_bytes(b"")
+    hymn_dir = tmp_path / "hymns"
+    hymn_dir.mkdir()
+    (hymn_dir / "성가 55.pptx").write_bytes(b"")
+    monkeypatch.setattr(mtp, "get_onedrive_hymn_folder", lambda: hymn_dir)
+    files = mtp.find_files("20261225", {"입당": 55}, None, "adult", liturgy="밤미사")
+    assert files["ref_pptx"].name == "ref.pptx"
+    assert files["성가"]["입당"].name == "성가 55.pptx"  # 평일이지만 12/25라 악보 조회
+
+
+def test_xmas_find_files_without_liturgy_weekday_skips_scores(monkeypatch, tmp_path):
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+    (tmp_path / "20261224").mkdir()
+    (tmp_path / "20261224" / "ref.pptx").write_bytes(b"")
+    monkeypatch.setattr(mtp, "get_onedrive_hymn_folder", lambda: (_ for _ in ()).throw(AssertionError("조회 금지")))
+    assert mtp.find_files("20261224", {"입당": 55})["성가"] == {}
+
+
+def test_xmas_missing_score_labels_skip_2차봉헌_on_weekday():
+    flags = mtp.resolve_mass_flags("adult", "20261225")
+    nums = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": None, "파견": 4}
+    assert mtp._missing_score_labels({"성가": {}}, nums, flags) == ["입당(1)", "봉헌(2)", "성체(3)", "파견(4)"]
+
+
+def test_xmas_missing_score_labels_five_on_sunday_christmas():
+    flags = mtp.resolve_mass_flags("adult", "20331225")
+    nums = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": 5, "파견": 4}
+    assert len(mtp._missing_score_labels({"성가": {}}, nums, flags)) == 5
+
+
+def test_xmas_missing_score_labels_empty_on_plain_weekday():
+    flags = mtp.resolve_mass_flags("adult", "20260624")
+    assert mtp._missing_score_labels({"성가": {}}, {}, flags) == []
+
+
+# --- 10. _run_gui_mode ------------------------------------------------------
+
+def _xmas_gui_stubs(monkeypatch, date_str, calls):
+    monkeypatch.setattr(mtp, "ensure_ppt_roots", lambda mt, ask_if_missing=False: True)
+    monkeypatch.setattr(mtp, "_ask_combined_input_popup", lambda mass_type: (date_str, {"성가": {}}))
+    monkeypatch.setattr(mtp, "_ask_numbers_popup", lambda d, s: (calls.append(("numbers", s)), {})[1])
+    monkeypatch.setattr(mtp, "_run_with_progress_window", lambda fn: ("", ""))
+    monkeypatch.setattr(mtp, "_show_result_window", lambda *a, **k: None)
+
+
+def test_xmas_gui_mode_christmas_passes_liturgy_and_weekday_numbers_popup(monkeypatch):
+    calls = []
+    _xmas_gui_stubs(monkeypatch, "20261225", calls)
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", lambda: "새벽미사")
+    mtp._preloaded_inputs[0] = None
+    try:
+        mtp._run_gui_mode("성인")
+        assert mtp._preloaded_inputs[0]["liturgy"] == "새벽미사"
+        assert calls == [("numbers", False)]  # 12/25 평일: 4종(2차봉헌 불요)
+    finally:
+        mtp._preloaded_inputs[0] = None
+
+
+def test_xmas_gui_mode_sunday_christmas_numbers_popup_five(monkeypatch):
+    calls = []
+    _xmas_gui_stubs(monkeypatch, "20331225", calls)
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", lambda: "낮미사")
+    mtp._preloaded_inputs[0] = None
+    try:
+        mtp._run_gui_mode("성인")
+        assert calls == [("numbers", True)]
+    finally:
+        mtp._preloaded_inputs[0] = None
+
+
+def test_xmas_gui_mode_popup_cancel_exits_zero_without_generation(monkeypatch):
+    calls = []
+    _xmas_gui_stubs(monkeypatch, "20261225", calls)
+
+    def _cancel():
+        raise RuntimeError("취소")
+
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", _cancel)
+    mtp._preloaded_inputs[0] = None
+    with pytest.raises(SystemExit) as ei:
+        mtp._run_gui_mode("성인")
+    assert ei.value.code == 0
+    assert calls == []
+    assert mtp._preloaded_inputs[0] is None
+
+
+def test_xmas_gui_mode_not_christmas_never_asks(monkeypatch):
+    calls = []
+    _xmas_gui_stubs(monkeypatch, "20261224", calls)
+
+    def _boom():
+        raise AssertionError("12/25가 아니면 팝업 금지")
+
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", _boom)
+    mtp._preloaded_inputs[0] = None
+    try:
+        mtp._run_gui_mode("성인")
+        assert mtp._preloaded_inputs[0].get("liturgy") is None
+    finally:
+        mtp._preloaded_inputs[0] = None
+
+
+def test_xmas_gui_mode_youth_christmas_never_asks(monkeypatch):
+    calls = []
+    _xmas_gui_stubs(monkeypatch, "20261225", calls)
+    monkeypatch.setattr(mtp, "_ask_youth_hymn_popup", lambda: {})
+
+    def _boom():
+        raise AssertionError("청년미사는 팝업 금지")
+
+    monkeypatch.setattr(mtp, "_ask_liturgy_popup", _boom)
+    mtp._preloaded_inputs[0] = None
+    try:
+        mtp._run_gui_mode("청년")
+        assert mtp._preloaded_inputs[0].get("liturgy") is None
+    finally:
+        mtp._preloaded_inputs[0] = None
+
+
+# --- 11. 재실행 커맨드 ------------------------------------------------------
+
+def test_xmas_replay_command_includes_liturgy():
+    nums = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": None, "파견": 4}
+    cmd = mtp._build_cli_replay_command("20261225", "adult", nums, None, liturgy="낮미사")
+    assert "--전례 낮미사" in cmd
+
+
+def test_xmas_replay_command_without_liturgy_unchanged():
+    nums = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": None, "파견": 4}
+    cmd = mtp._build_cli_replay_command("20260624", "adult", nums, None)
+    assert cmd == "python missa_to_ppt.py 20260624 --입당 1 --봉헌 2 --성체 3 --파견 4"
+    assert "--전례" not in cmd
+
+
+# --- 종단(main): 평일 12/25는 악보 복사 경로·전례 폴더·2차봉헌 불요 ---------------
+
+def test_xmas_main_weekday_christmas_end_to_end(monkeypatch, tmp_path):
+    src = Path(__file__).resolve().parent.parent / "output" / "20260624"
+    if not src.is_dir():
+        pytest.skip("평일 고정 픽스처 없음")
+    folder = tmp_path / "20261225_낮미사"
+    folder.mkdir()
+    ref = next(f for f in src.iterdir() if f.suffix == ".pptx")
+    _xmas_shutil.copy(str(ref), str(folder / "ref.pptx"))
+    data = _xmas_json.loads((src / "missa_20260624.json").read_text(encoding="utf-8"))
+    (folder / "missa_20261225.json").write_text(_xmas_json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    hymn_dir = tmp_path / "hymns"
+    hymn_dir.mkdir()
+    for n in (1, 2, 3, 4):
+        (hymn_dir / f"성가 {n}.pptx").write_bytes(b"")
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+    monkeypatch.setattr(mtp, "get_onedrive_hymn_folder", lambda: hymn_dir)
+
+    calls = []
+    import importlib
+    reg = importlib.import_module("test_missa_regression")
+    reg._y2m_stub_all_mass_calls(monkeypatch, calls)
+
+    files = {"ref_pptx": folder / "ref.pptx", "시작기도": None, "미사후기도": None, "공지사항": None, "성가": {}}
+    nums = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": None, "파견": 4}
+    mtp._preloaded_inputs[0] = {"mass_type": "adult", "date_str": "20261225", "files": files,
+                                "hymn_numbers": nums, "liturgy": "낮미사"}
+    monkeypatch.setattr("sys.argv", ["missa_to_ppt.py"])
+    try:
+        mtp.main()
+    finally:
+        mtp._preloaded_inputs[0] = None
+
+    assert mtp._last_output_key[0] == "20261225_낮미사"
+    (call,) = [c for c in calls if c[0] == "replace_성가"]
+    assert call[2]["copy_scores"] is True
+    assert set(call[1][1]) == {"입당", "봉헌", "성체", "파견"}  # replace_성가(prs, files['성가'], hymn_numbers)
+    assert list(folder.glob("20261225_*.pptx")), list(folder.iterdir())
+
+
+# --- 리뷰 반영(2026-11-21): 전례 팝업 취소 경로·main 종단 보강·라벨 공백 무시·빈 폴더 방지 ---------
+
+def _xmas_popup_probe(tmp_path, action):
+    """_ask_liturgy_popup()을 서브프로세스에서 실제 Tk로 띄우고 mainloop 직전에 action을 수행한다.
+    결과('RESULT:값' | 'CANCELLED')를 stdout 마지막 줄로 돌려받는다."""
+    script = f'''
+import sys
+sys.path.insert(0, {str(BASE)!r})
+import tkinter as tk
+import missa_gui as gui
+
+ACTION = {action!r}
+_orig = tk.Tk.mainloop
+
+def _find(w, text):
+    for c in w.winfo_children():
+        if isinstance(c, (tk.Button, tk.Radiobutton)) and c.cget("text") == text:
+            return c
+        r = _find(c, text)
+        if r is not None:
+            return r
+
+def _fake(self, *a, **k):
+    def _err(exc, val, tb):
+        print("ERROR:" + repr(val))
+        self.destroy()
+    self.report_callback_exception = _err
+    def _go():
+        if ACTION == "cancel":
+            _find(self, "취소").invoke()
+        elif ACTION == "esc":
+            self.focus_force()
+            self.event_generate("<Escape>")
+        elif ACTION == "close":
+            self.tk.call(self.protocol("WM_DELETE_WINDOW"))
+        elif ACTION.startswith("pick:"):
+            _find(self, ACTION[5:]).invoke()
+            _find(self, "확인").invoke()
+        else:
+            _find(self, "확인").invoke()
+    self.after(80, _go)
+    def _timeout():
+        print("ERROR:still-open")
+        self.destroy()
+    self.after(2500, _timeout)
+    return _orig(self, *a, **k)
+
+tk.Tk.mainloop = _fake
+try:
+    print("RESULT:" + gui._ask_liturgy_popup())
+except RuntimeError:
+    print("CANCELLED")
+'''
+    sp = tmp_path / "liturgy_probe.py"
+    sp.write_text(script, encoding="utf-8")
+    import subprocess as _sp
+    import sys as _sys
+    import os as _os2
+    r = _sp.run([_sys.executable, str(sp)], cwd=str(BASE), capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=30,
+                env={**_os2.environ, "PYTHONIOENCODING": "utf-8"})
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith(("RESULT:", "CANCELLED", "ERROR:"))]
+    assert lines, f"probe 실패\nstdout:{r.stdout}\nstderr:{r.stderr}"
+    assert not [ln for ln in lines if ln.startswith("ERROR:")], lines
+    return lines[-1]
+
+
+def test_xmas_popup_cancel_button_raises(tmp_path):
+    assert _xmas_popup_probe(tmp_path, "cancel") == "CANCELLED"
+
+
+def test_xmas_popup_escape_cancels(tmp_path):
+    assert _xmas_popup_probe(tmp_path, "esc") == "CANCELLED"
+
+
+def test_xmas_popup_window_close_cancels(tmp_path):
+    assert _xmas_popup_probe(tmp_path, "close") == "CANCELLED"
+
+
+def test_xmas_popup_ok_returns_selected_and_default(tmp_path):
+    assert _xmas_popup_probe(tmp_path, "pick:낮 미사") == "RESULT:낮미사"
+    assert _xmas_popup_probe(tmp_path, "ok") == "RESULT:밤미사"  # 기본 선택(기존 구현) 유지
+
+
+def test_xmas_fetch_html_label_match_ignores_spaces(monkeypatch):
+    pages = {"https://missa.cbck.or.kr/DailyMissa/20261225": (
+        '<a class="missaList" href="/DailyMissa/20261225/1">[백] 주님 성탄 대축일 - 밤미사</a>'
+        '<a class="missaList" href="/DailyMissa/20261225/2">[백] 주님 성탄 대축일 - 낮  미사</a>')}
+    urls = _xmas_fake_get(monkeypatch, pages)
+    _xmas_m2j.fetch_html("20261225", "밤미사")
+    _xmas_m2j.fetch_html("20261225", "낮미사")
+    assert urls[1].endswith("/20261225/1") and urls[3].endswith("/20261225/2")
+
+
+def test_xmas_get_json_data_no_empty_folder_when_liturgy_link_missing(monkeypatch, tmp_path):
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+
+    def _fail(d, liturgy=None):
+        raise ValueError("전례 링크 없음")
+
+    monkeypatch.setattr(_xmas_m2j, "fetch_html", _fail)
+    with pytest.raises(ValueError):
+        mtp.get_json_data("20261225", mass_type="adult", input_date_str="20261225", liturgy="낮미사")
+    assert not (tmp_path / "20261225_낮미사").exists()
+
+
+# --- main() 종단 보강: 12/25 평일·일요일의 미사 후 기도·2차봉헌·악보 검증 -------------
+
+_XMAS_FIX = Path(__file__).resolve().parent.parent / "output"
+
+
+def _xmas_main_env(monkeypatch, tmp_path, date_str, fixture_date, hymn_nums, score_nums, with_후기도):
+    src = _XMAS_FIX / fixture_date
+    if not src.is_dir():
+        pytest.skip("고정 픽스처 없음")
+    folder = tmp_path / f"{date_str}_밤미사"
+    folder.mkdir()
+    ref = next(f for f in src.iterdir() if f.suffix == ".pptx" and "화답송 악보" not in f.name
+               and "기도" not in f.name)
+    _xmas_shutil.copy(str(ref), str(folder / "ref.pptx"))
+    data = _xmas_json.loads((src / f"missa_{fixture_date}.json").read_text(encoding="utf-8"))
+    (folder / f"missa_{date_str}.json").write_text(_xmas_json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    hymn_dir = tmp_path / "hymns"
+    hymn_dir.mkdir()
+    for n in score_nums:
+        (hymn_dir / f"성가 {n}.pptx").write_bytes(b"")
+    monkeypatch.setattr(mtp, "OUTPUT_ROOT", str(tmp_path))
+    monkeypatch.setattr(mtp, "get_onedrive_hymn_folder", lambda: hymn_dir)
+    calls = []
+    import importlib
+    importlib.import_module("test_missa_regression")._y2m_stub_all_mass_calls(monkeypatch, calls)
+    후기도 = tmp_path / "미사후기도.pptx"
+    후기도.write_bytes(b"")
+    files = {"ref_pptx": folder / "ref.pptx", "시작기도": None,
+             "미사후기도": 후기도 if with_후기도 else None, "공지사항": None, "성가": {}}
+    mtp._preloaded_inputs[0] = {"mass_type": "adult", "date_str": date_str, "files": files,
+                                "hymn_numbers": hymn_nums, "liturgy": "밤미사"}
+    monkeypatch.setattr("sys.argv", ["missa_to_ppt.py"])
+    return calls
+
+
+def _xmas_run_main():
+    try:
+        mtp.main()
+    finally:
+        mtp._preloaded_inputs[0] = None
+
+
+_XMAS_NUMS4 = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": None, "파견": 4}
+_XMAS_NUMS5 = {"입당": 1, "봉헌": 2, "성체": 3, "2차봉헌": 5, "파견": 4}
+
+
+def test_xmas_main_weekday_calls_미사후기도_when_file_given(monkeypatch, tmp_path):
+    calls = _xmas_main_env(monkeypatch, tmp_path, "20261225", "20260624", _XMAS_NUMS4, (1, 2, 3, 4), True)
+    _xmas_run_main()
+    assert [c for c in calls if c[0] == "replace_미사후기도"]
+
+
+def test_xmas_main_sunday_christmas_skips_미사후기도_needs_five_and_copies_scores(monkeypatch, tmp_path):
+    calls = _xmas_main_env(monkeypatch, tmp_path, "20331225", "20260712", _XMAS_NUMS5, (1, 2, 3, 4, 5), True)
+    _xmas_run_main()
+    assert not [c for c in calls if c[0] == "replace_미사후기도"]
+    (call,) = [c for c in calls if c[0] == "replace_성가"]
+    assert call[2]["copy_scores"] is True
+    assert set(call[1][1]) == {"입당", "봉헌", "성체", "2차봉헌", "파견"}
+
+
+def test_xmas_main_weekday_missing_required_score_exits(monkeypatch, tmp_path):
+    _xmas_main_env(monkeypatch, tmp_path, "20261225", "20260624", _XMAS_NUMS4, (1, 2, 3), False)  # 파견 악보 없음
+    with pytest.raises(SystemExit) as ei:
+        _xmas_run_main()
+    assert ei.value.code == 1
+
+
+def test_xmas_main_sunday_christmas_missing_2차봉헌_score_exits(monkeypatch, tmp_path):
+    _xmas_main_env(monkeypatch, tmp_path, "20331225", "20260712", _XMAS_NUMS5, (1, 2, 3, 4), False)
+    with pytest.raises(SystemExit) as ei:
+        _xmas_run_main()
+    assert ei.value.code == 1
+
+
+# ===========================================================================
+# rPr 자식 순서(2026-11-21): 성탄 밤미사 템플릿 rPr가 solidFill→effectLst→latin 순서라, fill을 지우고
+# '첫 font 태그 앞'에 다시 넣으면 effectLst→solidFill→latin이 되어 CT_TextCharacterProperties 순서를
+# 위반 → PowerPoint가 슬라이드를 못 읽는다(python-pptx는 정상). fill은 ln 바로 뒤(없으면 맨 앞).
+# ===========================================================================
+import copy as _rpr_copy  # noqa: E402
+
+import missa_reading_layout as _rpr_rl  # noqa: E402
+from pptx.oxml import parse_xml as _rpr_parse  # noqa: E402
+
+_RPR_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+# CT_TextCharacterProperties 자식 순서(그룹 단위): ln → fill → effect → highlight → uLnTx/uLn → uFillTx/uFill
+#   → latin → ea → cs → sym → hlinkClick → hlinkMouseOver → rtl → extLst
+_RPR_ORDER = ["ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill",
+              "effectLst", "effectDag", "highlight", "uLnTx", "uLn", "uFillTx", "uFill",
+              "latin", "ea", "cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"]
+
+
+def _rpr_make_run(children_xml):
+    return _rpr_parse(
+        f'<a:r xmlns:a="{_RPR_A}"><a:rPr lang="ko-KR" sz="3200">{children_xml}</a:rPr><a:t>x</a:t></a:r>')
+
+
+def _rpr_child_names(r):
+    from lxml import etree
+    return [etree.QName(c).localname for c in r.find(f"{{{_RPR_A}}}rPr")]
+
+
+_RPR_CASES = {
+    "solid_effect_latin_ea": '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/>'
+                             '<a:latin typeface="바탕체"/><a:ea typeface="바탕체"/>',
+    "ln_solid_effect_latin": '<a:ln><a:noFill/></a:ln><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>'
+                             '<a:effectLst/><a:latin typeface="바탕체"/>',
+    "effect_only": '<a:effectLst/>',
+    "latin_only": '<a:latin typeface="바탕체"/>',
+    "ln_effect_no_fill": '<a:ln w="9525"/><a:effectLst/><a:latin typeface="바탕체"/>',
+    "empty": '',
+}
+
+
+@pytest.mark.parametrize("builder", ["_orange_run", "_white_run"])
+@pytest.mark.parametrize("case", list(_RPR_CASES))
+def test_rprorder_fill_follows_schema_order(builder, case):
+    r = _rpr_make_run(_RPR_CASES[case])
+    out = getattr(_rpr_rl, builder)("본문", r)
+    names = _rpr_child_names(out)
+    idx = [_RPR_ORDER.index(n) for n in names]
+    assert idx == sorted(idx), names
+    assert sum(n in ("solidFill", "gradFill", "pattFill", "noFill") for n in names) == 1, names
+    # 원본 run은 변하지 않는다(deepcopy)
+    assert _rpr_child_names(r) == _rpr_child_names(_rpr_make_run(_RPR_CASES[case]))
+
+
+def test_rprorder_orange_and_white_colors():
+    r = _rpr_make_run(_RPR_CASES["solid_effect_latin_ea"])
+    o = _rpr_rl._orange_run("a", r)
+    w = _rpr_rl._white_run("a", r)
+    assert o.find(f".//{{{_RPR_A}}}srgbClr").get("val") == "FFC000"
+    assert w.find(f".//{{{_RPR_A}}}schemeClr").get("val") == "bg1"
+
+
+def test_rprorder_orange_run_without_rpr_creates_one():
+    r = _rpr_parse(f'<a:r xmlns:a="{_RPR_A}"><a:t>x</a:t></a:r>')
+    out = _rpr_rl._orange_run("가", r)
+    assert _rpr_child_names(out) == ["solidFill"]
+
+
+def test_rprorder_white_run_without_rpr_unchanged_behavior():
+    r = _rpr_parse(f'<a:r xmlns:a="{_RPR_A}"><a:t>x</a:t></a:r>')
+    out = _rpr_rl._white_run("가", r)
+    assert out.find(f"{{{_RPR_A}}}rPr") is None
+

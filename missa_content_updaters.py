@@ -593,7 +593,26 @@ def update_복음환호송(prs, json_data: dict, sections: dict, mass_type: str 
 
                             new_runs = new_p.findall(qn('a:r'))
 
-                            if len(new_runs) >= 4:   # "◎" " " body punct
+                            # 템플릿마다 라벨/탭/본문 run 경계가 다르다(밤미사: "◎"," ","\t",본문 —
+                            # 탭이 별도 run이고 구두점 run이 없다). 인덱스로 가정하면 탭 run에 본문을
+                            # 덮어써 탭이 사라지고 본문이 라벨 폰트(대한 24pt)로 렌더링된다.
+                            # 탭 run이 있으면 그 다음 run이 본문이고, 구두점 run이 따로 없으면
+                            # 본문 run 끝에 붙인다.
+                            tab_i = next(
+                                (i for i, r in enumerate(new_runs)
+                                 if r.find(qn('a:t')) is not None
+                                 and (r.find(qn('a:t')).text or '') == '\t'),
+                                None,
+                            )
+                            if tab_i is not None and tab_i + 1 < len(new_runs):
+                                body_t = new_runs[tab_i + 1].find(qn('a:t'))
+                                if tab_i + 2 < len(new_runs):
+                                    body_t.text = body
+                                    new_runs[tab_i + 2].find(qn('a:t')).text = punct
+                                else:
+                                    body_t.text = body + punct
+
+                            elif len(new_runs) >= 4:   # "◎" " " body punct
 
                                 new_runs[2].find(qn('a:t')).text = body
 

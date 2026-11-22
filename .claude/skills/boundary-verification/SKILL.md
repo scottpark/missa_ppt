@@ -52,12 +52,12 @@ python .claude/skills/boundary-verification/scripts/dump_find_sections.py "<참�
 
 ```
 cat config.json
-grep -n "config.get\|config\[" missa_to_ppt.py
+grep -n "config.get\|config\[" missa_gui.py missa_updater.py
 ```
 
 새 미사 유형/성당을 위해 config 필드를 추가했다면, 실제로 그 필드를 읽는 코드가 존재하는지
 (설계만 하고 구현을 빠뜨리지 않았는지), 그리고 필드가 없을 때의 기본값 처리가 문서
-(`docs/ARCHITECTURE.md` §3.2)와 일치하는지 확인한다.
+(`docs/ARCHITECTURE.md` §3.4)와 일치하는지 확인한다.
 
 ## 경계면 4: 설계서 함수 명세 ↔ 실제 구현
 

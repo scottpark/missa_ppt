@@ -28,12 +28,16 @@ OUTPUT_ROOT = 'output'  # 날짜 폴더(YYYYMMDD/)를 모아두는 상위 폴더
 MASS_TYPE_OUTPUT_SUFFIX = {'adult': '', 'youth': '_youth'}
 
 
-def output_folder_key(date_str: str, mass_type: str = 'adult') -> str:
+def output_folder_key(date_str: str, mass_type: str = 'adult', liturgy: str = None) -> str:
     """`date_str`(사용자가 입력한 날짜 그대로 — 청년미사는 콘텐츠 조회일(+1일)이 아니라
     이 값을 쓴다, `missa_to_ppt._youth_content_date_str` 참고)에 미사 유형별 접미사를 붙인
     "출력 폴더 키"를 반환한다. 알 수 없는 mass_type은 KeyError 대신 접미사 없음으로
-    안전하게 폴백한다(미래에 이 함수 호출부가 늘어나도 방어적으로 동작)."""
-    return f'{date_str}{MASS_TYPE_OUTPUT_SUFFIX.get(mass_type, "")}'
+    안전하게 폴백한다(미래에 이 함수 호출부가 늘어나도 방어적으로 동작).
+
+    `liturgy`(12/25 성인미사의 밤미사/새벽미사/낮미사)가 있으면 뒤에 `_{liturgy}`를 붙여 같은
+    날짜의 세 전례가 서로 덮어쓰지 않게 한다. None이면 기존 값과 완전히 같다."""
+    key = f'{date_str}{MASS_TYPE_OUTPUT_SUFFIX.get(mass_type, "")}'
+    return f'{key}_{liturgy}' if liturgy else key
 
 
 def _log_dir_for(date_str: str, output_key: str = None) -> Path:
@@ -535,6 +539,11 @@ def is_sunday_mass(date_str: str) -> bool:
     return datetime.strptime(date_str, '%Y%m%d').weekday() == 6
 
 
+def is_christmas_date(date_str: str) -> bool:
+    """날짜 문자열(YYYYMMDD)이 12월 25일(연도 무관)이면 True."""
+    return date_str[4:] == '1225'
+
+
 
 
 # 미사 유형별 성가 출처 목록(청년미사 2단계 §3). 향후 어린이미사 등을 추가할 때는 이
@@ -896,6 +905,50 @@ def _ask_youth_hymn_popup(defaults: dict = None) -> dict:
     if '성가_선택' not in result:
         raise RuntimeError('청년미사 성가 입력이 취소됐습니다.')
     return result['성가_선택']
+
+
+def _ask_liturgy_popup() -> str:
+    """12/25 전례(밤미사/새벽미사/낮미사)를 고르는 팝업. 취소하면 RuntimeError."""
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.withdraw()
+    root.title('전례 선택')
+    root.resizable(False, False)
+    _set_window_icon(root)
+    _apply_theme(root)
+
+    frame = tk.Frame(root, padx=24, pady=20)
+    frame.pack(fill='both', expand=True)
+    tk.Label(frame, text='주님 성탄 대축일 전례를 선택해 주세요.').pack(anchor='w', pady=(0, 8))
+
+    var = tk.StringVar(value='밤미사')
+    for value, text in (('밤미사', '밤 미사'), ('새벽미사', '새벽 미사'), ('낮미사', '낮 미사')):
+        tk.Radiobutton(frame, text=text, value=value, variable=var).pack(anchor='w', pady=2)
+
+    result = [None]
+
+    def on_ok():
+        result[0] = var.get()
+        root.destroy()
+
+    def on_cancel():
+        # result가 None인 채로 창만 닫히면 아래에서 RuntimeError — X 버튼·Esc·취소 버튼이 같은 경로다.
+        root.destroy()
+
+    btns = tk.Frame(frame)
+    btns.pack(pady=(12, 0))
+    tk.Button(btns, text='확인', command=on_ok, width=10).pack(side='left', padx=(0, 6))
+    tk.Button(btns, text='취소', command=on_cancel, width=10).pack(side='left')
+    root.bind('<Escape>', lambda e: on_cancel())
+    root.protocol('WM_DELETE_WINDOW', on_cancel)
+    _center_window(root)
+    root.deiconify()
+    root.mainloop()
+
+    if result[0] is None:
+        raise RuntimeError('전례 선택이 취소됐습니다.')
+    return result[0]
 
 
 def _ask_numbers_popup(defaults: dict, is_sunday: bool = True) -> dict:

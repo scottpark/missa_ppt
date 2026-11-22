@@ -253,6 +253,54 @@ def _pil_wrap_spans(text: str, pil_font, box_px: float) -> list:
     return spans
 
 
+_A_NS_DML = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+_ORANGE_FILL_XML = f'<a:solidFill xmlns:a="{_A_NS_DML}"><a:srgbClr val="FFC000"/></a:solidFill>'
+_WHITE_FILL_XML = f'<a:solidFill xmlns:a="{_A_NS_DML}"><a:schemeClr val="bg1"/></a:solidFill>'
+_FILL_TAGS = ('a:solidFill', 'a:gradFill', 'a:pattFill')
+_FONT_TAGS = {qn('a:latin'), qn('a:ea'), qn('a:cs'), qn('a:sym')}
+
+
+def _set_rpr_fill(rPr, fill_xml: str) -> None:
+    """rPr의 기존 fill을 지우고 새 fill을 넣는다. CT_TextCharacterProperties 순서는
+    ln → fill → effectLst → ... → latin/ea/cs/sym 이므로 'font 태그 앞'이 아니라 'ln 바로 뒤(없으면 맨 앞)'에
+    넣어야 한다 — 성탄 밤미사 템플릿(solidFill→effectLst→latin)에서 font 태그 기준으로 넣으면
+    effectLst가 fill 앞으로 와 PowerPoint가 슬라이드를 못 읽는다(2026-11-21)."""
+    from pptx.oxml import parse_xml as pptx_parse_xml
+    for fill_tag in _FILL_TAGS:
+        for sf in rPr.findall(qn(fill_tag)):
+            rPr.remove(sf)
+    ln = rPr.find(qn('a:ln'))
+    pos = list(rPr).index(ln) + 1 if ln is not None else 0
+    rPr.insert(pos, pptx_parse_xml(fill_xml))
+
+
+def _orange_run(text_val, tmpl_r):
+    """오렌지색 run 생성."""
+    from pptx.oxml import parse_xml as pptx_parse_xml
+    r = copy.deepcopy(tmpl_r)
+    t_el = r.find(qn('a:t'))
+    if t_el is not None:
+        t_el.text = text_val
+    rPr = r.find(qn('a:rPr'))
+    if rPr is None:
+        rPr = pptx_parse_xml(f'<a:rPr xmlns:a="{_A_NS_DML}"/>')
+        r.insert(0, rPr)
+    _set_rpr_fill(rPr, _ORANGE_FILL_XML)
+    return r
+
+
+def _white_run(text_val, tmpl_r):
+    r = copy.deepcopy(tmpl_r)
+    t_el = r.find(qn('a:t'))
+    if t_el is not None:
+        t_el.text = text_val
+    # 템플릿 run의 fill 색상(오렌지 등)이 복사될 수 있으므로 명시적으로 흰색(bg1)으로 재설정
+    rPr = r.find(qn('a:rPr'))
+    if rPr is not None:
+        _set_rpr_fill(rPr, _WHITE_FILL_XML)
+    return r
+
+
 def _set_reading_text(tf, units: list, line_spacing: float = None, align: str = None):
 
     """독서/복음 콘텐츠를 TextFrame에 설정 (절 번호 오렌지색, 서식 보존).
@@ -295,79 +343,6 @@ def _set_reading_text(tf, units: list, line_spacing: float = None, align: str = 
     for p in existing_paras:
 
         txBody.remove(p)
-
-
-
-    ORANGE_FILL_XML = f'<a:solidFill xmlns:a="{A_NS}"><a:srgbClr val="FFC000"/></a:solidFill>'
-
-    _FONT_TAGS = {qn('a:latin'), qn('a:ea'), qn('a:cs'), qn('a:sym')}
-
-
-
-    def _orange_run(text_val, tmpl_r):
-
-        """오렌지색 run 생성."""
-
-        r = copy.deepcopy(tmpl_r)
-
-        t_el = r.find(qn('a:t'))
-
-        if t_el is not None:
-
-            t_el.text = text_val
-
-        rPr = r.find(qn('a:rPr'))
-
-        if rPr is None:
-
-            rPr = pptx_parse_xml(f'<a:rPr xmlns:a="{A_NS}"/>')
-
-            r.insert(0, rPr)
-
-        for fill_tag in (qn('a:solidFill'), qn('a:gradFill'), qn('a:pattFill')):
-
-            for sf in rPr.findall(fill_tag):
-
-                rPr.remove(sf)
-
-        # OOXML 스키마: fill은 font(latin/ea/cs)보다 앞에 위치해야 함
-
-        _ins = next((i for i, c in enumerate(rPr) if c.tag in _FONT_TAGS), len(rPr))
-
-        rPr.insert(_ins, pptx_parse_xml(ORANGE_FILL_XML))
-
-        return r
-
-
-
-    def _white_run(text_val, tmpl_r):
-
-        r = copy.deepcopy(tmpl_r)
-
-        t_el = r.find(qn('a:t'))
-
-        if t_el is not None:
-
-            t_el.text = text_val
-
-        # 템플릿 run의 fill 색상(오렌지 등)이 복사될 수 있으므로 명시적으로 흰색(bg1)으로 재설정
-        rPr = r.find(qn('a:rPr'))
-
-        if rPr is not None:
-
-            for fill_tag in (qn('a:solidFill'), qn('a:gradFill'), qn('a:pattFill')):
-
-                for sf in rPr.findall(fill_tag):
-
-                    rPr.remove(sf)
-
-            WHITE_FILL_XML = f'<a:solidFill xmlns:a="{A_NS}"><a:schemeClr val="bg1"/></a:solidFill>'
-
-            _ins = next((i for i, c in enumerate(rPr) if c.tag in _FONT_TAGS), len(rPr))
-
-            rPr.insert(_ins, pptx_parse_xml(WHITE_FILL_XML))
-
-        return r
 
 
 

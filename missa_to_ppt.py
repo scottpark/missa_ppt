@@ -51,7 +51,8 @@ from missa_ooxml_utils import HYMN_TYPES, _slide_text, delete_slide
 import missa_youth_gospel
 from missa_gui import (
     OUTPUT_ROOT, _last_output_path, _last_date_str, _last_output_key, _last_output_mass, _preloaded_inputs,
-    output_folder_key, get_onedrive_hymn_folder, is_sunday_mass, _ask_numbers_popup,
+    output_folder_key, get_onedrive_hymn_folder, is_sunday_mass, is_christmas_date, _ask_numbers_popup,
+    _ask_liturgy_popup,
     _ask_date_popup, _ask_input_files_popup, _ask_combined_input_popup,
     _ask_youth_hymn_popup, _report_progress, _run_with_progress_window, _show_result_window,
     ensure_ppt_roots,
@@ -160,7 +161,8 @@ def _cli_replay_token(s: str) -> str:
     return f'"{s}"' if ' ' in s else s
 
 
-def _build_cli_replay_command(date_str: str, mass_type: str, hymn_numbers: dict, 성가_선택: dict) -> str:
+def _build_cli_replay_command(date_str: str, mass_type: str, hymn_numbers: dict, 성가_선택: dict,
+                              liturgy: str = None) -> str:
     """방금 이 실행에 쓰인 입력값(날짜·미사유형·성가 번호/선택)을 그대로 재현하는 CLI
     커맨드 한 줄을 만든다.
 
@@ -187,6 +189,9 @@ def _build_cli_replay_command(date_str: str, mass_type: str, hymn_numbers: dict,
             num = (hymn_numbers or {}).get(htype)
             if num is not None:
                 parts.append(f'{_flag[htype]} {num}')
+
+    if liturgy:
+        parts.append(f'--전례 {liturgy}')
 
     return ' '.join(parts)
 
@@ -238,6 +243,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--공지사항', dest='공지사항', type=str, default=None,
 
                         help='공지사항 PPT 경로 (2차봉헌 성가 뒤에 삽입)')
+
+    parser.add_argument('--전례', dest='liturgy', choices=['밤미사', '새벽미사', '낮미사'], default=None,
+                        help='[성인] 12월 25일 전례 (12/25가 아니거나 청년미사면 무시)')
 
     parser.add_argument('--test', action='store_true', help='테스트 모드: 누락 성가 번호를 테스트 기본값으로 채움(검증 생략)')
 
@@ -294,9 +302,9 @@ def parse_args():
 
             # 주일미사 = 5종 전부, 평일미사 = 2차봉헌 제외 4종 필수 (2차봉헌은 없는 게 정상)
 
-            is_sunday = is_sunday_mass(args.date)
+            flags = resolve_mass_flags('adult', args.date)
 
-            include_2차봉헌 = resolve_mass_flags('adult', args.date)['include_2차봉헌']
+            include_2차봉헌 = flags['include_2차봉헌']
 
             required = HYMN_TYPES if include_2차봉헌 else [t for t in HYMN_TYPES if t != '2차봉헌']
 
@@ -304,7 +312,7 @@ def parse_args():
 
             if missing:
 
-                mass_label = '주일미사' if is_sunday else '평일미사'
+                mass_label = _mass_label(flags)
 
                 print(
 
@@ -325,8 +333,33 @@ def parse_args():
               file=sys.stderr)
         sys.exit(1)
 
+    liturgy = _resolve_liturgy_arg(args, mass_type)
+
     return (args.date, numbers, getattr(args, '미사후기도', None), 공지사항_path,
-            mass_type, 성가_선택)
+            mass_type, 성가_선택, liturgy)
+
+
+def _mass_label(flags: dict) -> str:
+    if flags['is_christmas']:
+        return '성탄 대축일 미사'
+    return '주일미사' if flags['is_calendar_sunday'] else '평일미사'
+
+
+def _resolve_liturgy_arg(args, mass_type: str):
+    """`--전례` 해석: 12/25 성인미사에서만 의미가 있다. 그 외에는 값을 버리고 경고만 한다."""
+    if not (mass_type == 'adult' and args.date and is_christmas_date(args.date)):
+        if args.liturgy:
+            print('경고: --전례는 성인미사 12월 25일에만 사용하므로 무시합니다.', file=sys.stderr)
+        return None
+    if args.liturgy:
+        return args.liturgy
+    if args.test:
+        print('오류: 12월 25일은 --전례(밤미사|새벽미사|낮미사)를 반드시 지정해야 합니다.', file=sys.stderr)
+        sys.exit(1)
+    try:
+        return _ask_liturgy_popup()
+    except RuntimeError:
+        sys.exit(0)
 
 
 
@@ -346,10 +379,12 @@ def resolve_mass_flags(mass_type: str, date_str: str) -> dict:
     adult 경로는 4개 값 전부 is_calendar_sunday(또는 그 부정)로만 정의되므로 기존 단일
     `is_sunday` 변수를 썼을 때와 100% 동일하게 동작한다(순수 변수 분리, 로직 변경 없음)."""
     is_calendar_sunday = is_sunday_mass(date_str)
+    is_christmas = mass_type == 'adult' and is_christmas_date(date_str)
     if mass_type == 'adult':
         use_weekday_display = not is_calendar_sunday
         include_2차봉헌 = is_calendar_sunday
-        copy_hymn_scores = is_calendar_sunday
+        # ④만 12/25로 확장 — ②③은 달력 요일 그대로라 12/25 평일은 '악보 있음·2차봉헌 없음·미사 후 기도 있음'이 된다
+        copy_hymn_scores = is_calendar_sunday or is_christmas
     else:  # 'youth'
         use_weekday_display = True
         include_2차봉헌 = True
@@ -359,7 +394,17 @@ def resolve_mass_flags(mass_type: str, date_str: str) -> dict:
         'use_weekday_display': use_weekday_display,
         'include_2차봉헌': include_2차봉헌,
         'copy_hymn_scores': copy_hymn_scores,
+        'is_christmas': is_christmas,
     }
+
+
+def _missing_score_labels(files: dict, hymn_numbers: dict, flags: dict) -> list:
+    """악보 복사 대상인데 파일을 못 찾은 성가 라벨. 2차봉헌이 없는 미사(평일 12/25)는 대상에서 뺀다 —
+    번호 입력 팝업의 4종/5종 규칙과 같아야 한다."""
+    if not flags['copy_hymn_scores']:
+        return []
+    required = HYMN_TYPES if flags['include_2차봉헌'] else [t for t in HYMN_TYPES if t != '2차봉헌']
+    return [f'{htype}({hymn_numbers.get(htype)})' for htype in required if not files['성가'].get(htype)]
 
 
 def merge_youth_gospel_content(json_data: dict, en_mass: dict) -> dict:
@@ -403,12 +448,12 @@ def _youth_content_date_str(date_str: str) -> str:
 
 
 def find_files(date_str: str, hymn_numbers: dict, copy_hymn_scores: bool = None,
-                mass_type: str = 'adult') -> dict:
+                mass_type: str = 'adult', liturgy: str = None) -> dict:
 
     # mass_type 기본값 'adult'는 output_folder_key()가 접미사 ''를 반환하게 해, 이 인자를
     # 넘기지 않는 기존 호출부(회귀 테스트 포함) 전부가 이전과 동일한 output/{date_str}/를
     # 그대로 스캔한다(B그룹 — 폴더 명명 규칙 확장, 회귀 픽스처 경로 불변).
-    folder = Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type)
+    folder = Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type, liturgy)
 
     if not folder.is_dir():
 
@@ -422,7 +467,7 @@ def find_files(date_str: str, hymn_numbers: dict, copy_hymn_scores: bool = None,
 
     if copy_hymn_scores is None:
 
-        copy_hymn_scores = is_sunday_mass(date_str)
+        copy_hymn_scores = resolve_mass_flags('adult', date_str)['copy_hymn_scores']
 
 
 
@@ -532,7 +577,8 @@ def find_files(date_str: str, hymn_numbers: dict, copy_hymn_scores: bool = None,
     return files
 
 
-def get_json_data(content_date_str: str, mass_type: str = 'adult', input_date_str: str = None) -> dict:
+def get_json_data(content_date_str: str, mass_type: str = 'adult', input_date_str: str = None,
+                  liturgy: str = None) -> dict:
 
     """한글 미사 JSON을 로드한다(없으면 크롤링 후 캐시).
 
@@ -555,7 +601,7 @@ def get_json_data(content_date_str: str, mass_type: str = 'adult', input_date_st
     하는 이 요구를 그대로 쓸 수 없다 — `fetch_html`/`parse_missa` 순수 함수만 재사용하고
     저장은 이 함수가 직접 한다."""
 
-    folder = Path(OUTPUT_ROOT) / output_folder_key(input_date_str or content_date_str, mass_type)
+    folder = Path(OUTPUT_ROOT) / output_folder_key(input_date_str or content_date_str, mass_type, liturgy)
 
     json_path = folder / f'missa_{content_date_str}.json'
 
@@ -567,11 +613,12 @@ def get_json_data(content_date_str: str, mass_type: str = 'adult', input_date_st
 
         import missa_to_json as _m2j
 
-        folder.mkdir(parents=True, exist_ok=True)
-
-        html = _m2j.fetch_html(content_date_str)
+        html = _m2j.fetch_html(content_date_str, liturgy) if liturgy else _m2j.fetch_html(content_date_str)
 
         data = _m2j.parse_missa(html, content_date_str)
+
+        # 전례 링크를 못 찾는 등 조회 실패 시 빈 폴더가 남지 않도록 성공 후에 만든다.
+        folder.mkdir(parents=True, exist_ok=True)
 
         with open(json_path, 'w', encoding='utf-8') as f:
 
@@ -660,7 +707,9 @@ def main():
 
             성가_선택     = _inp.get('성가_선택')
 
-            if mass_type == 'adult' and is_sunday_mass(date_str):
+            liturgy      = _inp.get('liturgy')
+
+            if mass_type == 'adult' and resolve_mass_flags('adult', date_str)['copy_hymn_scores']:
 
                 # 주일미사만 OneDrive 악보 폴더를 조회한다 (평일미사는 악보 자체가 불필요).
                 # 청년미사는 replace_성가_youth()/resolve_youth_hymn_pptx()가 출처별 탐색·
@@ -687,7 +736,7 @@ def main():
 
                             break
 
-            (Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type)).mkdir(parents=True, exist_ok=True)
+            (Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type, liturgy)).mkdir(parents=True, exist_ok=True)
 
         else:
 
@@ -704,6 +753,18 @@ def main():
 
             date_str = _ask_date_popup()
 
+            liturgy = None
+
+            if mass_type == 'adult' and is_christmas_date(date_str):
+
+                try:
+
+                    liturgy = _ask_liturgy_popup()
+
+                except RuntimeError:
+
+                    sys.exit(0)
+
             files = _ask_input_files_popup()
 
             if mass_type == 'youth':
@@ -716,9 +777,11 @@ def main():
 
                 성가_선택 = None
 
-                hymn_numbers = _ask_numbers_popup({}, is_sunday_mass(date_str))
+                _flags = resolve_mass_flags('adult', date_str)
 
-                if is_sunday_mass(date_str):
+                hymn_numbers = _ask_numbers_popup({}, _flags['include_2차봉헌'])
+
+                if _flags['copy_hymn_scores']:
 
                     onedrive_folder = get_onedrive_hymn_folder()
 
@@ -738,12 +801,12 @@ def main():
 
                                 break
 
-            (Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type)).mkdir(parents=True, exist_ok=True)
+            (Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type, liturgy)).mkdir(parents=True, exist_ok=True)
 
     else:
 
         (date_str, hymn_numbers, 미사후기도_override, 공지사항_override,
-         mass_type, 성가_선택) = parse_args()
+         mass_type, 성가_선택, liturgy) = parse_args()
 
         # 청년미사는 files['성가']를 아예 쓰지 않는다(replace_성가_youth가 출처별 탐색·PDF
         # 자동생성을 전담, EXE GUI 흐름과 동일 — main() 앞부분 주석 참고) — copy_hymn_scores를
@@ -751,7 +814,7 @@ def main():
         copy_hymn_scores = (
             resolve_mass_flags('adult', date_str)['copy_hymn_scores'] if mass_type == 'adult' else False
         )
-        files = find_files(date_str, hymn_numbers, copy_hymn_scores, mass_type)
+        files = find_files(date_str, hymn_numbers, copy_hymn_scores, mass_type, liturgy)
 
         if 미사후기도_override:
 
@@ -784,14 +847,18 @@ def main():
 
     else:
 
-        print(f'미사 유형: {"주일미사" if is_sunday else "평일미사"}')
+        print(f'미사 유형: {_mass_label(mass_flags)}')
+
+        if liturgy:
+
+            print(f'전례: {liturgy}')
 
         print(f'성가: {hymn_numbers}')
 
-    print(f'[재실행용 CLI 커맨드] {_build_cli_replay_command(date_str, mass_type, hymn_numbers, 성가_선택)}')
+    print(f'[재실행용 CLI 커맨드] {_build_cli_replay_command(date_str, mass_type, hymn_numbers, 성가_선택, liturgy)}')
 
     _last_date_str[0] = date_str
-    _last_output_key[0] = output_folder_key(date_str, mass_type)
+    _last_output_key[0] = output_folder_key(date_str, mass_type, liturgy)
     _last_output_mass[0] = mass_type
 
     # 1. 파일 확인
@@ -828,16 +895,15 @@ def main():
     # 자동생성을 전담) — mass_type == 'adult'로 명시적으로 좁혀, "토요일=평일"이라는 우연한
     # 달력 일치에 기대지 않는다(CLAUDE.md 암묵적 결합 금지 원칙과 동일선상).
 
-    if mass_type == 'adult' and is_sunday:
+    if mass_type == 'adult' and mass_flags['copy_hymn_scores']:
 
-        missing_scores = [
-            f'{htype}({hymn_numbers.get(htype)})' for htype in HYMN_TYPES
-            if not files['성가'].get(htype)
-        ]
+        missing_scores = _missing_score_labels(files, hymn_numbers, mass_flags)
 
         if missing_scores:
 
-            print(f'오류: 주일미사 성가 악보 파일을 찾을 수 없습니다: {", ".join(missing_scores)}', file=sys.stderr)
+            _label = '성탄 대축일 미사' if mass_flags['is_christmas'] else '주일미사'
+
+            print(f'오류: {_label} 성가 악보 파일을 찾을 수 없습니다: {", ".join(missing_scores)}', file=sys.stderr)
 
             sys.exit(1)
 
@@ -866,7 +932,7 @@ def main():
 
     print('\n[2] JSON 로딩...')
 
-    json_data = get_json_data(content_date_str, mass_type=mass_type, input_date_str=date_str)
+    json_data = get_json_data(content_date_str, mass_type=mass_type, input_date_str=date_str, liturgy=liturgy)
 
     if mass_type == 'youth':
 
@@ -1188,7 +1254,7 @@ def main():
 
         output_name = f"{date_str}_{liturgy_safe}.pptx"
 
-    output_path = Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type) / output_name
+    output_path = Path(OUTPUT_ROOT) / output_folder_key(date_str, mass_type, liturgy) / output_name
 
     print(f'\n[7] 저장: {output_path}')
 
@@ -1289,6 +1355,19 @@ def _run_gui_mode(mass_type_kr: str) -> None:
 
         sys.exit(0)
 
+    # 12/25 성인미사만: 날짜 확정 직후 전례를 고른다. 취소하면 다른 팝업과 같이 생성 전체를 중단한다.
+    _liturgy = None
+
+    if _mass_type == 'adult' and is_christmas_date(_date_str):
+
+        try:
+
+            _liturgy = _ask_liturgy_popup()
+
+        except RuntimeError:
+
+            sys.exit(0)
+
     try:
 
         if _mass_type == 'youth':
@@ -1299,7 +1378,7 @@ def _run_gui_mode(mass_type_kr: str) -> None:
 
         else:
 
-            _hymn_numbers = _ask_numbers_popup({}, is_sunday_mass(_date_str))
+            _hymn_numbers = _ask_numbers_popup({}, resolve_mass_flags('adult', _date_str)['include_2차봉헌'])
 
             _성가_선택 = None
 
@@ -1318,6 +1397,8 @@ def _run_gui_mode(mass_type_kr: str) -> None:
         'hymn_numbers': _hymn_numbers,
 
         '성가_선택':     _성가_선택,
+
+        'liturgy':      _liturgy,
 
     }
 

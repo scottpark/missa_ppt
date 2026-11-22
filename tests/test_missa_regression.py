@@ -3944,3 +3944,134 @@ def test_sf_real6_probe_line_breaks_equal_final_slide_line_breaks(tmp_path, monk
         full = '\r'.join(p.text for p in shape.text_frame.paragraphs)
         assert [t.rstrip() for t in fin['texts']][:9] == [t.rstrip() for t in rec['texts']][:9]
         assert all(full[s - 1] in ' \r' for s in fin['starts'][1:]), '단어 중간에서 시작하는 줄'
+
+
+# ---------------------------------------------------------------------------
+# 복음환호송 ◎ 알렐루야 줄 — 라벨/탭/본문 run 서식 보존 (2026-11-23, 밤미사 56쪽 재발)
+# 템플릿마다 run 경계가 다르다: 4-run "◎"," ",본문,"." / 3-run "◎ ",본문,"." /
+# 탭 별도 run "◎"," ","\t",본문(구두점 run 없음) / "◎ ","\t",본문. 어느 구조든 탭 run이 남고
+# 본문 '알렐루야'가 템플릿의 본문 서식(바탕체 36pt)을 유지해야 한다.
+# ---------------------------------------------------------------------------
+
+_AL_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+def _al_run(text, font, sz, spc=0):
+    return (f'<a:r><a:rPr lang="ko-KR" sz="{sz}" b="1" spc="{spc}"><a:latin typeface="{font}"/></a:rPr>'
+            f'<a:t>{text}</a:t></a:r>')
+
+
+def _al_prs(first_runs, last_runs=None):
+    from pptx import Presentation as _P
+    from pptx.util import Emu as _E
+    from pptx.oxml import parse_xml as _px
+    prs = _P()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    box = slide.shapes.add_textbox(_E(0), _E(0), _E(8000000), _E(4000000))
+    body = box.text_frame._txBody
+    for p in body.findall(f"{{{_AL_A}}}p"):
+        body.remove(p)
+    verse = _al_run("○ \t", "대한", 3200) + _al_run("옛 구절", "바탕", 3200)
+    for runs in (first_runs, verse, last_runs or first_runs):
+        body.append(_px(f'<a:p xmlns:a="{_AL_A}">{runs}</a:p>'))
+    return prs, {"복음환호송": 0}
+
+
+def _al_para_runs(prs, para_idx):
+    box = prs.slides[0].shapes[0]
+    p = box.text_frame._txBody.findall(f"{{{_AL_A}}}p")[para_idx]
+    out = []
+    for r in p.findall(f"{{{_AL_A}}}r"):
+        rp = r.find(f"{{{_AL_A}}}rPr")
+        out.append((r.find(f"{{{_AL_A}}}t").text, rp.get("sz"),
+                    rp.find(f"{{{_AL_A}}}latin").get("typeface")))
+    return out
+
+
+_AL_LAYOUTS = {
+    # 이름: (첫 ◎ 줄 run들, 마지막 ◎ 줄 run들, 기대 run 텍스트 순서, 본문 run 인덱스)
+    "tab_separate_no_punct_run": (
+        _al_run("◎", "대한", 3600, 300) + _al_run(" ", "대한", 2400, 300)
+        + _al_run("\t", "대한", 2400, 300) + _al_run("알렐루야", "바탕", 3600, 1500),
+        _al_run("◎ ", "대한", 3600) + _al_run("\t", "대한", 3600) + _al_run("알렐루야", "바탕", 3600),
+        (["◎", " ", "\t", "알렐루야."], ["◎ ", "\t", "알렐루야."]), (3, 2),
+    ),
+    "legacy_label_body_punct": (
+        _al_run("◎", "대한", 3600, 300) + _al_run(" ", "대한", 2400, 300)
+        + _al_run("알렐루야", "바탕", 3600, 1500) + _al_run(".", "바탕", 3600, 1500),
+        _al_run("◎ ", "대한", 3600) + _al_run("알렐루야", "바탕", 3600) + _al_run(".", "바탕", 3600),
+        (["◎", " ", "알렐루야", "."], ["◎ ", "알렐루야", "."]), (2, 1),
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", list(_AL_LAYOUTS))
+def test_복음환호송_alleluia_lines_keep_tab_and_body_font(layout):
+    import missa_content_updaters as cu
+    first, last, expected, body_idx = _AL_LAYOUTS[layout]
+    prs, sections = _al_prs(first, last)
+    cu.update_복음환호송(prs, {"복음환호송": {"content": "◎ 알렐루야.\n○ 새 구절\n◎ 알렐루야."}}, sections)
+    for para_idx, exp, bi in ((0, expected[0], body_idx[0]), (2, expected[1], body_idx[1])):
+        got = _al_para_runs(prs, para_idx)
+        assert [t for t, _, _ in got] == exp, (layout, para_idx, got)
+        # 본문(알렐루야) run은 템플릿의 바탕 36pt를 유지한다(탭/라벨 run의 대한 서식을 물려받지 않는다)
+        assert got[bi][1:] == ("3600", "바탕"), (layout, para_idx, got)
+
+
+def _al_body_style(prs, sections, para_idx):
+    """복음환호송 슬라이드 para[para_idx]에서 '알렐루야'를 담은 run들의 (sz, typeface) 집합과 탭 run 수."""
+    slide = prs.slides[sections["복음환호송"]]
+    for sh in slide.shapes:
+        if sh.has_text_frame and "알렐루야" in sh.text_frame.text and "환호송" not in sh.text_frame.text:
+            ps = sh.text_frame._txBody.findall(f"{{{_AL_A}}}p")
+            if para_idx >= len(ps):
+                return None
+            runs = ps[para_idx].findall(f"{{{_AL_A}}}r")
+            styles = set()
+            for r in runs:
+                t = r.find(f"{{{_AL_A}}}t").text or ""
+                rp = r.find(f"{{{_AL_A}}}rPr")
+                lat = rp.find(f"{{{_AL_A}}}latin") if rp is not None else None
+                if "알렐루야" in t:
+                    styles.add((rp.get("sz") if rp is not None else None, lat.get("typeface") if lat is not None else None))
+            return styles, sum(1 for r in runs if (r.find(f"{{{_AL_A}}}t").text or "") == "\t")
+    return None
+
+
+def test_generated_복음환호송_alleluia_style_matches_template(generated_case):
+    """실제 생성 결과(주일/평일): ◎ 알렐루야 줄의 글자 서식과 탭 run 개수가 참조 템플릿과 같다."""
+    date = generated_case["case"]["date"]
+    refs = [f for f in (REPO_ROOT / "output" / date).glob("*.pptx")
+            if not f.name.startswith(("~$", f"{date}_"))]
+    if not refs:
+        pytest.skip("참조 템플릿 PPT가 로컬에 없음")
+    ref_prs = Presentation(str(refs[0]))
+    ref_sections = m.find_sections(ref_prs)
+    for para_idx in (0, 2):
+        want = _al_body_style(ref_prs, ref_sections, para_idx)
+        got = _al_body_style(generated_case["prs"], generated_case["sections"], para_idx)
+        assert want is not None and got is not None, (para_idx, want, got)
+        assert got == want, (date, para_idx, want, got)
+
+
+_XMAS_TEMPLATE_DIR = (Path.home() / "OneDrive" / "PPT 문서" / "10.성인 미사" / "10.기타 PPT문서"
+                      / "PPT 자동화" / "1.Template" / "성탄시기")
+
+
+@pytest.mark.parametrize("name", ["Template_주님 성탄 대축일-밤_20251224.pptx",
+                                  "Template_주님 성탄 대축일-낮 미사.pptx"])
+def test_성탄_템플릿_복음환호송_alleluia_style_preserved(name):
+    """실제 성탄 템플릿(밤·낮): 탭이 별도 run인 구조에서 알렐루야 서식이 보존된다(밤미사 56쪽 재발 방지)."""
+    import missa_content_updaters as cu
+    path = _XMAS_TEMPLATE_DIR / name
+    if not path.is_file():
+        pytest.skip(f"성탄 템플릿이 로컬에 없음: {path}")
+    prs = Presentation(str(path))
+    ref = Presentation(str(path))
+    sections = m.find_sections(prs)
+    cu.update_복음환호송(prs, {"복음환호송": {"content": "◎ 알렐루야.\n○ 시험 구절입니다.\n◎ 알렐루야."}}, sections)
+    for para_idx in (0, 2):
+        want = _al_body_style(ref, sections, para_idx)
+        got = _al_body_style(prs, sections, para_idx)
+        assert want is not None and got is not None
+        assert got == want, (name, para_idx, want, got)

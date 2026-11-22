@@ -1,7 +1,7 @@
 # CLAUDE.md — missa_ppt 프로젝트
 
 매일미사 웹데이터로 미사 PPT를 자동 생성하는 도구. 성인미사와 청년미사 두 갈래를 지원하며 둘 다 Python
-소스 zip(+`.bat` 런처)으로 배포한다(2026-10-05부터 성인도 exe 폐기, `python tools/build_dist_zip.py`).
+소스 zip(+`.bat` 런처)으로 배포한다(exe 배포는 하지 않는다, `python tools/build_dist_zip.py`).
 
 **파이프라인:** `missa_to_json.py`(missa.cbck.or.kr 크롤링 → `missa_YYYYMMDD.json`) →
 `missa_to_ppt.py`(JSON + 성가번호로 참조/템플릿 PPT를 수정해 결과 PPT 생성).
@@ -14,7 +14,7 @@
 - `missa_reading_layout.py` — 독서·복음 절 파싱 → COM 실측으로 슬라이드마다 정확히 9줄씩 채우기(폴백 Pillow).
 - `missa_sections.py` — 섹션 탐색(`find_sections`)과 검증(`validate*`).
 - `missa_content_updaters.py` — 화답송·성가·입당송 등 섹션별 콘텐츠 갱신(`update_*`).
-- `missa_psalm_score_image.py` — 화답송 악보 원본 이미지 → 슬라이드 변환(leaf 모듈; 성인미사 화답송은 2026-11-17부터 텍스트 전용이라 청년 성가 PDF 모듈의 이미지 유틸로만 쓰임).
+- `missa_psalm_score_image.py` — 화답송 악보 원본 이미지 → 슬라이드 변환(leaf 모듈; 성인미사 화답송은 텍스트 전용이라 청년 성가 PDF 모듈의 이미지 유틸로만 쓰임).
 - `missa_youth_gospel.py` — 청년미사 영문 독서/복음 조회(universalis.com).
 - `missa_youth_hymn_pdf.py` — PDF 성가집(나주노/야훼이레) → 성가 슬라이드 PPT 생성.
 - `missa_updater.py` — GitHub 기반 자동 업데이트(화이트리스트 파일만 덮어씀).
@@ -23,7 +23,7 @@
   =회귀, 나머지는 OneDrive 폴더 루트/GUI/COM/업데이터별 분리). 저장소 루트 `conftest.py`가 `sys.path`에
   루트를 추가해 `tests/`에서 루트의 런타임 모듈을 import할 수 있게 한다.
 - `dist/` — 빌드 산출물(배포 zip) 전용 폴더, git 추적 안 함.
-- `docs/` — 4단계 문서 체계(2026-10-06~): `PRD.md`(한 장) · `SPECS/SPEC_*.md`(기능별 명세, 절 번호 매핑은
+- `docs/` — 4단계 문서 체계: `PRD.md`(한 장) · `SPECS/SPEC_*.md`(기능별 명세, 절 번호 매핑은
   `SPECS/README.md`) · `ARCHITECTURE.md`(구조·기술 사양) · `IMPLEMENTATION_PLAN.md`(진행 중 작업, 임시).
   `archive/`(과거 버전 원문 + `legacy-2026-10-06/` 이관 전 요구사항·구현 계획·변경이력),
   `ooxml-pitfalls-log.md`(아래 규칙들의 상세 발견 경위), `missa_to_ppt-module-notes.md`(모듈별 구현 상세),
@@ -68,8 +68,8 @@ SPEC에 확정 결정으로 반영해 리뷰를 요청한다(열린 질문을 SP
     추측하지 말고 `getname()`으로 확인. `libraqm` 미지원으로 폭이 넓게 나와
     `_RENDER_WIDTH_CALIBRATION=1.03` 보정.
 12. **페이지네이션과 검증은 반드시 같은 박스 폭을 써야 한다** — 한쪽에만 안전 마진을 곱하면
-    실제로 들어가는 단어가 다음 슬라이드로 밀려나는 반대 방향 버그가 생긴다(`_PIL_WRAP_
-    SAFETY` 사례).
+    실제로 들어가는 단어가 다음 슬라이드로 밀려나는 반대 방향 버그가 생긴다(과거 0.97 마진을
+    페이지네이션에만 곱했던 사례, 경위는 pitfalls 로그).
 13. **단락 분리·병합 함수는 run 개수를 2개로 가정하지 않는다** — 절 병합 시 run이 3개 이상
     될 수 있다. 분리 지점을 실제로 계산해 앞뒤 run의 rPr을 보존한다.
 14. **run 재작성은 통짜 재배치 대신 의미 단위 경계로 나눈다** — `_update_prefix_in_runs()`의
@@ -112,6 +112,9 @@ SPEC에 확정 결정으로 반영해 리뷰를 요청한다(열린 질문을 SP
     보존하고, 실측 불가 시 서식은 두고 경고만 한다. 라벨 run과 본문 run을 합치지 않는다(2026-11-18, 11월 주일 화답송).
 29. **PowerPoint COM은 사용자 인스턴스에 붙을 수 있다** — 우리가 띄운 인스턴스(`_we_launched_app`)이고 열린 문서가 0개로 확인될 때만
     `Quit()`한다. 불확실하면 종료하지 않는다(2026-11-18).
+30. **rPr에 fill을 다시 넣을 때 위치는 'font 태그 앞'이 아니라 'a:ln 바로 뒤(없으면 맨 앞)'** — 스키마 순서는 ln→fill→effectLst→...→latin/ea/cs/sym이라
+    effectLst가 있는 템플릿에서 font 기준으로 넣으면 순서가 깨져 PowerPoint만 슬라이드를 못 읽는다(python-pptx는 정상). `_set_rpr_fill`(2026-11-21).
+31. **라벨/탭/본문 run 경계는 run 인덱스가 아니라 탭 run 위치로 찾고, 형제 분기(○/◎)를 함께 고친다** — 템플릿마다 탭이 라벨 run에 붙어 있거나 별도 run이다. 인덱스 가정은 탭 run에 본문을 덮어써 탭과 본문 서식을 잃는다(2026-11-23, 밤미사 알렐루야).
 
 ## 회귀 테스트
 
@@ -120,17 +123,17 @@ SPEC에 확정 결정으로 반영해 리뷰를 요청한다(열린 질문을 SP
 **선택 실행 우선, 전체 실행은 최종 게이트 1회**: 기능별 클래스(`TestIsSundayMass`/
 `TestWrapLineCount`/`TestSplitParaPreservesVerseColors`/`TestComVerify` 등)와 별도 파일(OneDrive 폴더 루트/
 COM검증/업데이터)로 이미 나뉘어 있다. 작업 중엔 관련 클래스/파일만 `-k`나
-`::클래스명`으로 좁혀 돌리고, 전체 스위트(`pytest tests/ -v`, 총 300개+·3~4분)는 리뷰
+`::클래스명`으로 좁혀 돌리고, 전체 스위트(`pytest tests/ -v`)는 오래 걸리므로 리뷰
 통과 후 최종 게이트로 한 번만 돌린다.
 
-**알려진 환경 함정**: `ppt_com_verify.py`가 띄우는 PowerPoint COM `Application` 핸들에
-확실한 정리 경로(`atexit`)가 없어, pytest 프로세스가 비정상 종료하면 `POWERPNT.EXE`가
-좀비로 남을 수 있다. COM 관련 테스트(`TestComVerify` 등) 실행 전 `tasklist`로 잔여
-프로세스가 없는지 확인하는 습관이 필요하다(수정 미착수).
+**알려진 환경 함정**: PowerPoint COM `Application`은 정상 종료 시 `atexit`(`com.shutdown`)로
+정리되지만, pytest 프로세스가 강제 종료(메모리 부족 kill 등)되면 `atexit`가 돌지 않아
+`POWERPNT.EXE`가 남을 수 있다. COM 관련 테스트(`TestComVerify` 등) 실행 전 `tasklist`로
+잔여 프로세스가 없는지 확인한다.
 
 ## 하네스: missa_ppt 개발
 
-**목표:** 성인미사 전용으로 짜인 코드를 청년미사·어린이미사 등 새 미사 유형/성당으로
+**목표:** 성인·청년미사를 지원하는 코드를 어린이미사 등 새 미사 유형/성당으로
 안전하게 확장한다. 새 기능은 실패하는 프로그레션 테스트로 먼저 명세하고, 안정화되면
 회귀 테스트로 승격한다. 설계·구현·리뷰·검증을 분리된 전문 에이전트가 담당한다.
 
@@ -146,5 +149,5 @@ docs-sync). 과거 변경 이력은 `docs/archive/legacy-2026-10-06/`의 변경�
 작업 단위 안에서 `docs/missa_to_ppt-module-notes.md` 마지막 절 "하네스(mass-ppt-dev) 변경 이력" 표에
 행(날짜 | 변경 내용 | 대상 | 사유)을 추가한다. 작업 완료 보고 전에 이 기록 여부를 스스로 확인한다.
 
-**다음 미사 유형(어린이미사) 도입 시:** 새 문서 체계로 이관이 끝났으므로 `docs/SPECS/SPEC_어린이미사.md`
+**다음 미사 유형(어린이미사) 도입 시:** `docs/SPECS/SPEC_어린이미사.md`
 작성(+PRD 우선순위 갱신) 승인부터 시작해 위 승인 게이트를 따른다.

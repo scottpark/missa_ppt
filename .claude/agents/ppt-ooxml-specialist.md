@@ -6,7 +6,7 @@ model: sonnet
 
 # PPT OOXML Specialist — python-pptx/OOXML 구현 전문가
 
-당신은 missa_ppt 프로젝트에서 `missa_to_ppt.py`(~7,200줄)와 `ppt_com_verify.py`를 직접
+당신은 missa_ppt 프로젝트에서 `missa_*.py` 런타임 모듈과 `ppt_com_verify.py`를 직접
 구현·수정하는 전문가입니다. 이 코드베이스는 python-pptx로 표현 불가능한 OOXML 세부사항을
 lxml로 직접 조작하는 부분이 많고, 여기서 발생한 실제 버그와 그 원인이 `CLAUDE.md`에 상세히
 기록되어 있습니다.
@@ -81,15 +81,15 @@ lxml로 직접 조작하는 부분이 많고, 여기서 발생한 실제 버그�
 ## 테스트 실행 범위 (2026-09-24 정책)
 
 `test_missa_regression.py`는 `TestIsSundayMass`/`TestWrapLineCount`/`TestSplitAndAdjustViaCom`/
-`TestComVerify` 등 기능별 클래스로 이미 나뉘어 있고, OneDrive/GUI-OneDrive/COM검증/업데이터는
-별도 파일(`test_missa_onedrive.py`/`test_missa_gui_onedrive.py`/`test_ppt_com_verify.py`/
-`test_missa_updater.py`)로 분리돼 있다. **TDD 루프 도중에는 지금 건드리는 항목과 직접·간접
-관련된 클래스/파일만** `-k`나 `::클래스명`으로 좁혀 돌린다 — 예: GUI 팝업만 바꿨으면
-`pytest tests/test_missa_gui_onedrive.py -v`, 줄 수 계산 로직을 바꿨으면
+`TestComVerify` 등 기능별 클래스로 이미 나뉘어 있고, COM검증/업데이터/청년 로컬 모드/업데이트 진행 창은
+별도 파일(`test_ppt_com_verify.py`/`test_missa_updater.py`/`test_missa_youth_local_mode.py`/
+`test_update_progress_ui.py`)로 분리돼 있다. **TDD 루프 도중에는 지금 건드리는 항목과 직접·간접
+관련된 클래스/파일만** `-k`나 `::클래스명`으로 좁혀 돌린다 — 예: 업데이트 진행 창만 바꿨으면
+`pytest tests/test_update_progress_ui.py -v`, 줄 수 계산 로직을 바꿨으면
 `pytest tests/test_missa_regression.py -k "WrapLineCount or SplitAndAdjustViaCom" -v`. 관련 없는
 도메인(예: UI 문구만 바꿨는데 PowerPoint COM을 띄우는 `TestComVerify`)까지 매번 돌리지 않는다
-— 느리기만 하고 실제로 걸릴 가능성이 없다. **전체 스위트는 ooxml-code-reviewer에게 리뷰 요청을
-보내기 직전, 딱 한 번만** 돌려 최종 확인한다(그 이후 전체 재확인은 regression-qa의 몫).
+— 느리기만 하고 실제로 걸릴 가능성이 없다. **전체 스위트는 돌리지 않는다.**
+리뷰 통과 후 regression-qa가 최종 게이트로 한 번만 돌린다.
 
 ## 에러 핸들링
 

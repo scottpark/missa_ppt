@@ -256,6 +256,54 @@ slide_no=None, n_slides=None, label_override=None)`(`CANONICAL_LABEL` 매핑, `l
 경고 후 `return 0`. 앞쪽 blank를 그대로 재사용하고 뒤쪽 구분선 1장만 `insert_slide_copy()`로
 추가. 반환값 = 공지사항 장수 + 1.
 
+## 2.6 주님 성탄 대축일(12/25) 전례 선택 (2026-11-21, `SPECS/SPEC_성탄대축일.md`)
+
+**원칙**: 새 파이프라인을 만들지 않고, 기존 성인 경로에 `liturgy`(None | `밤미사`|`새벽미사`|`낮미사`) 한 값을 폴더 키와 크롤링까지 흘려보낸다.
+`liturgy`는 성인미사 + 12/25일 때만 값이 있고 그 외에는 항상 `None`이라 12/25가 아닌 날짜의 경로·파일명·동작은 그대로다(회귀 픽스처 경로 불변).
+
+**① 크롤러 (`missa_to_json.py`)**
+- 사이트 12/25 페이지(`/DailyMissa/20261225`)는 목록 `a.missaList`(예: `/DailyMissa/20261225/16525`)로 3전례를 노출하고 기본으로 밤 미사를 보여 준다.
+  전례별 상세 번호(idx)는 해마다 달라 하드코딩하지 않고 목록에서 찾는다(실측 2025: 16155/16156/16154, 2026: 16525/16526/16527).
+- `LITURGY_SITE_LABEL = {'밤미사': '밤 미사', '새벽미사': '새벽 미사', '낮미사': '낮 미사'}`(leaf 모듈에 둔다 — GUI·CLI가 import).
+- `fetch_html(date_str, liturgy=None)`: `liturgy`가 있으면 날짜 페이지를 받아 링크 텍스트에 해당 라벨이 포함된 `a.missaList`의 href로 상세 페이지를 다시 받는다. 라벨 비교는 공백을 제거하고 하며("밤 미사"/"밤미사" 모두 허용), 못 찾으면 명확한 오류(어떤 전례를 찾지 못했는지)를 내고 빈 출력 폴더는 만들지 않는다(폴더 생성은 조회·파싱 성공 후).
+- 실측(2026-11-21): 3개 상세 페이지 모두 기존 `parse_missa()`가 그대로 파싱된다. 입당송·제1독서·화답송·제2독서·복음 환호송·복음·영성체송 전부 본문이 있다.
+  낮 미사의 복음 환호송은 `title`(출처 표기)만 빈 문자열이고 본문(content)은 있으므로 파서 변경은 필요 없다.
+  `liturgy` 값은 `extract_liturgy_name()`이 전례마다 다르게 나온다(예: "주님 성탄 대축일 - 밤 미사") → 결과 PPT 파일명 `{날짜}_{liturgy}.pptx`가 이미 전례별로 구분된다(파일명 변경 없음).
+
+**② 폴더 키 (`missa_gui.output_folder_key`)**
+- `output_folder_key(date_str, mass_type='adult', liturgy=None)` — `liturgy`가 있으면 `{date_str}{유형 접미사}_{liturgy}`(예: `20261225_밤미사`). `None`이면 기존 결과와 동일.
+- 이 키를 쓰는 모든 곳에 `liturgy`를 넘긴다: `find_files`, `get_json_data`(JSON 캐시 `missa_{date}.json`이 전례별 폴더에 따로 저장되어 서로 안 섞인다), `main()`의 폴더 생성·`_last_output_key`·저장 경로, `_log_dir_for`.
+  OneDrive 복사(`copy_result_to_onedrive`)는 연도 폴더 + 결과 파일명을 쓰므로 변경이 없고, 파일명이 전례별로 다르다.
+
+**③ 플래그 (`resolve_mass_flags`)**
+- 반환 dict에 `is_christmas`(성인 + `date_str[4:] == '1225'`)를 추가한다. 달력상 일요일 판정(①)과 나머지 축은 그대로다:
+  `copy_hymn_scores = is_calendar_sunday or is_christmas`(④만 확장). ②(`use_weekday_display` = 평일이면 미사 후 기도), ③(`include_2차봉헌` = 일요일이면 2차 봉헌)은 기존 식 그대로이므로
+  - 12/25 평일인 해: ④=True, ②=True(미사 후 기도), ③=False(2차 봉헌 없음)
+  - 12/25 일요일인 해: 일반 주일과 동일(④=True, ②=False, ③=True)
+- 청년 경로는 변경 없음(`is_christmas`는 항상 False).
+- `is_sunday_mass(date_str)`를 "악보·2차봉헌 필요 여부" 용도로 직접 부르던 호출부를 위 플래그로 치환한다:
+  `parse_args`의 필수 번호 검증(이미 `include_2차봉헌` 사용, 오류 문구의 '주일/평일' 라벨만 수정), `find_files` 기본값, `main()`의 OneDrive 악보 검색(2곳)·`_ask_numbers_popup` 인자(2곳)·필수 악보 파일 검증.
+  필수 악보 파일 검증은 `copy_hymn_scores` 기준으로 하되 `include_2차봉헌`이 거짓이면 `2차봉헌`을 대상에서 뺀다(번호 popup의 4종/5종 규칙과 일치).
+
+**④ 템플릿 전제**
+- 12/25가 평일인 해는 운영자가 **성탄용 별도 템플릿**을 참조 PPT로 고른다(2차 봉헌 슬라이드·삼종기도 슬라이드 없음, 미사 후 기도 슬롯은 평일 템플릿과 같은 구조).
+  따라서 코드는 2차 봉헌 슬라이드를 **삭제하지 않는다**(`replace_성가`는 번호가 없는 종류를 건너뛴다). 템플릿 구조가 `find_sections()`가 인식하는 형태여야 한다는 것이 이 기능의 전제다.
+- 12/25가 일요일인 해는 기존 주일 템플릿(2차 봉헌·삼종기도 포함)을 그대로 쓰며 미사 후 기도는 삽입하지 않는다.
+
+**⑤ 입력 UI·CLI**
+- `missa_gui.py`: `is_christmas_date(date_str)`(순수 함수)와 `_ask_liturgy_popup() -> str`(밤미사/새벽미사/낮미사 라디오(기본 밤미사) + 확인/취소 버튼, Esc·창 닫기도 취소, 취소 시 `RuntimeError`).
+- 대화형(`_run_gui_mode`): 통합 입력 팝업이 날짜+파일을 반환한 직후, 성인미사이고 `is_christmas_date`이면 `_ask_liturgy_popup()`을 호출하고 취소(`RuntimeError`)되면 다른 팝업과 같이 `sys.exit(0)`. 결과는 `_preloaded_inputs['liturgy']`로 `main()`에 전달한다.
+- CLI: `--전례 {밤미사,새벽미사,낮미사}` 추가. 성인미사+12/25에서 생략하면 `_ask_liturgy_popup()`, `--test`이면 오류 메시지 후 종료(`parse_args`의 `--test` 분기). 12/25가 아니거나 청년미사인 경우 `--전례`는 무시하고 경고만 출력한다.
+  `parse_args()`의 반환 튜플에 `liturgy`가 추가되므로 이를 풀어 쓰는 `main()`과 기존 테스트의 언패킹을 함께 갱신한다(CLAUDE.md 규칙 20 — 헤드리스 테스트가 모달 앞에서 멈추지 않게 팝업 호출을 모킹).
+- `_build_cli_replay_command`: `liturgy`가 있으면 `--전례 {liturgy}`를 덧붙여 재실행 커맨드가 같은 전례를 만든다.
+
+**⑤-2 직접 호출 경로**: `main()`을 날짜 없이 직접 호출하는 fallback 분기에서도 12/25면 같은 전례 팝업을 띄운다(안 띄우면 기본 밤 미사 내용으로 조용히 만들어지기 때문).
+
+**⑥ 변경하지 않는 것**: 화답송·복음환호송·독서 레이아웃 엔진, 청년 경로, `missa_updater.py` 화이트리스트(새 파일 없음), 성가 악보 복사 로직 자체(`copy_scores` 값만 달라짐).
+
+**⑦ 테스트 계획(개요, 상세는 IMPLEMENTATION_PLAN)**: 프로그레션 테스트 — `output_folder_key` 접미사·`None` 하위호환, `resolve_mass_flags`의 12/25 평일(2026)/일요일(2033) 조합과 12/25가 아닌 날짜 불변, `fetch_html`의 목록 파싱(네트워크 없이 HTML 고정 샘플)과 전례 미발견 오류,
+CLI `--전례` 4가지 경우(지정/생략+팝업 모킹/`--test` 생략 오류/무시+경고), 필수 악보 검증이 평일 12/25에서 2차 봉헌을 요구하지 않음. 사이트 실접속 검증은 선택 실행 1회(자동 테스트에서는 제외).
+
 ---
 
 # 3부. 청년미사 전용 구현

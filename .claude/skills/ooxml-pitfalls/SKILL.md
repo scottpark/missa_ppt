@@ -7,7 +7,7 @@ description: "missa_to_ppt.py에서 python-pptx/lxml로 OOXML(a:pPr, spTree, rPr
 
 이 프로젝트의 OOXML 버그는 전부 **예외를 던지지 않고 조용히 실패**했다(파일은 저장되고 열리지만
 서식이나 텍스트가 틀림). 그래서 육안 검수 전까지 발견되지 않았다. 아래 항목은 `CLAUDE.md`에
-기록된 실제 발견 경위를 근거로 한다 — 원문은 `CLAUDE.md`를 참고하고, 여기서는 "코드를 쓰기
+기록된 실제 발견 경위를 근거로 한다 — 규칙은 `CLAUDE.md`, 전문은 `docs/ooxml-pitfalls-log.md`를 참고하고, 여기서는 "코드를 쓰기
 직전에 무엇을 확인해야 하는지"만 행동 단위로 정리한다.
 
 ## 1. `<a:pPr>`에 요소를 추가/교체할 때
@@ -76,12 +76,12 @@ description: "missa_to_ppt.py에서 python-pptx/lxml로 OOXML(a:pPr, spTree, rPr
 
 ## 6. PowerPoint COM 자동화 (`ppt_com_verify.py`)를 건드릴 때
 
-- [ ] `win32com.client.gencache.EnsureDispatch`를 쓰고 있지 않은가? → **절대 금지**. 최초
-  실행한 PowerPoint 버전에 고정된 typelib 캐시가 생겨, 빌드된 exe가 다른 버전(2007~365)의
-  최종 사용자 PC에서 깨진다. late-binding(`win32com.client.Dispatch`)만 사용
+- [ ] `win32com.client.gencache.EnsureDispatch`를 쓰고 있지 않은가? → **금지**. 최초
+  실행한 PowerPoint 버전에 고정된 typelib 캐시가 생겨, 다른 버전(2007~365)의
+  운영자 PC에서 깨진다. late-binding(`win32com.client.Dispatch`)만 사용
 - [ ] 슬라이드별로 검증 결과를 캡(cap)해서 건너뛰는 로직을 추가하려는 것은 아닌가? → 과거
   "슬라이드별 캡이 거짓 성공을 보고하는 버그"가 실제로 있었다. 조건(경계값+enabled)을 만족하면
-  매번 실제로 COM에 물어야 하며, 재시도 방지는 `max_adjust`/`_MAX_SWEEPS` 같은 전역 안전장치가
+  매번 실제로 COM에 물어야 하며, 재시도 방지는 조정 횟수 전역 상한 같은 안전장치가
   담당한다
 - [ ] 빈 프레젠테이션을 계속 열어두는 `_keepalive_presentation`을 건드리고 있다면: 열린
   프레젠테이션이 0개가 되면 PowerPoint 프레임 창 자체가 사라져 `Presentations.Open`이 실패한다
@@ -92,6 +92,14 @@ description: "missa_to_ppt.py에서 python-pptx/lxml로 OOXML(a:pPr, spTree, rPr
   `ImageFont.truetype(path, size, index=N).getname()`으로 실제 확인했는가?
 - [ ] 이 환경의 Pillow는 `libraqm`(커닝) 미지원이라 폭을 과대평가한다 — `_RENDER_WIDTH_CALIBRATION`
   보정 계수를 건드렸다면 `test_no_reading_slide_line_overflow`로 재검증했는가?
+
+## 8. `a:rPr`에 fill을 다시 넣을 때
+
+**증상이 나면**: python-pptx로는 정상인데 PowerPoint가 해당 슬라이드를 빈 "Title Slide"로 연다.
+
+- [ ] fill(`solidFill` 등)을 'font 태그 앞'에 넣고 있지 않은가? → 스키마 순서는
+  `ln → fill → effectLst → … → latin/ea/cs/sym`이다. `a:ln` 바로 뒤(없으면 맨 앞)에 넣는다
+  (`missa_reading_layout._set_rpr_fill`). `validate_pptx_structure()`는 이 순서를 검사하지 않는다
 
 ## 저장 후 필수 확인
 
