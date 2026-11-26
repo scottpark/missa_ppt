@@ -34,7 +34,7 @@ SPEC에 확정 결정으로 반영해 리뷰를 요청한다(열린 질문을 SP
 
 **요구사항이 바뀌면 코드부터 고치지 않는다**: PRD/SPEC → ARCHITECTURE → IMPLEMENTATION_PLAN 순으로 수정하되 각
 문서마다 사용자 승인을 받고, PLAN 승인 후 코딩한다(승인 후 설계→테스트→구현→리뷰→검증은 자동 연속). 상세는
-글로벌 `~/.claude/CLAUDE.md`와 `mass-ppt-dev` 스킬 Phase A. 서브에이전트는 모두 Sonnet.
+글로벌 `~/.claude/CLAUDE.md`와 `mass-ppt-dev` 스킬 Phase A. 에이전트별 모델은 harness v2 기준(설계·구현·리뷰=opus, 회귀 검증=sonnet; 근거는 각 에이전트 frontmatter와 `mass-ppt-dev` 표).
 
 ## OOXML·GUI·캐싱 함정 규칙 (필수 적용)
 
