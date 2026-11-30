@@ -231,6 +231,16 @@ python-pptx, lxml, Pillow, numpy(화답송 악보 사진 배열 연산), pywin32
 성인 파이프라인에서의 호출만 끊는다(지연 import도 없음). `missa_gui.py`: 화답송 악보 입력 행·`화답송_pptx`
 browse 키·`{성인}/14.화답송 악보` 기본 시작 폴더 제거, 옛 config 키(`화답송_pptx`, `last_psalm_dir`)는 읽지 않고 무시.
 
+**후렴 슬라이드(2026-12-01, `SPEC_화답송_후렴슬라이드.md`)**: `update_화답송()`은 실제로 갱신했는지 bool을 반환한다
+(구간·JSON 없음, content 공백이면 False). `missa_to_ppt._update_화답송_with_refrain()`이 갱신 후 반환값이 True이고
+`_wants_화답송_refrain(mass_type, flags)`(성인 + `is_calendar_sunday` 또는 `is_christmas`)이면
+`missa_content_updaters.insert_화답송_refrain_slide(prs, sections)`를 부른다. 이 함수는 갱신된 첫 화답송 슬라이드를
+같은 프레젠테이션 안에서 `insert_slide_copy()`로 복제해 그 앞에 두고, 본문 도형(`_화답송_body_shape()`: 제목·전례문·
+Responsorial 문구로 제외, 도형 이름은 제목과 본문이 같아 쓰지 않음)에서 `○`로 시작하는 단락만 지운다. 배경 재설정·
+넘침 보정은 하지 않는다. ○ 단락을 못 찾으면 복제본을 지우고 경고 후 False. 호출 위치는 화답송 직후 `find_sections()`
+재탐색 전이라, 후렴 슬라이드는 화답송 구간 맨 앞에 포함되고 이후 섹션 인덱스는 재탐색으로 맞는다. 이전 결과물을
+참조 PPT로 써도 `update_화답송()`이 기존 구간을 전부 다시 만들므로 후렴 슬라이드는 항상 1장이다.
+
 ## 2.2 복음환호송 — `update_복음환호송(prs, json_data, sections, mass_type='adult')`
 
 `mass_type='adult'`(기본값): 참조 PPT의 기존 3단락(`para[0]`=◎/`para[1]`=○/`para[2]`=◎)을

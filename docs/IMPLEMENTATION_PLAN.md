@@ -1,36 +1,53 @@
 # IMPLEMENTATION_PLAN — 현재 진행 작업
 
 > 임시/단기 문서. 작업이 끝나면 내용을 비우고(또는 `archive/`로 이동) 다음 작업으로 교체한다.
-> 이전 작업(화답송 악보 폐지·서식 보존, 2026-11-17~18)은 `archive/IMPLEMENTATION_PLAN_20261118_화답송.md`로 이동.
+> 이전 작업(주님 성탄 대축일 전례 선택, 2026-11-21)은 `archive/IMPLEMENTATION_PLAN_20261121_성탄대축일.md`로 이동.
 
-## 진행 중: 주님 성탄 대축일(12/25) 전례 선택 (2026-11-21)
+## 진행 중: 화답송 후렴 슬라이드 (2026-12-01)
 
-명세: `SPECS/SPEC_성탄대축일.md`(승인). 설계: `ARCHITECTURE.md` §2.6(승인). 사용자가 PLAN 승인 절차를 생략하고 곧바로
-자동 파이프라인 진행을 명시적으로 허용했다(2026-11-21). 커밋은 하지 않고 사용자에게 묻는다. 에이전트별 모델은 `mass-ppt-dev` 표를 따른다(harness v2 기준).
+명세: `SPECS/SPEC_화답송_후렴슬라이드.md`(승인). 용어: 루트 `CONTEXT.md`. ARCHITECTURE 변경 없음(작은 변경).
+사용자가 이 PLAN의 리뷰를 생략하고 작성 즉시 구현을 시작하라고 명시했다(2026-12-01). 커밋은 하지 않고 사용자에게 묻는다.
+경로: `mass-ppt-dev` **경량 경로**(함수 1개 추가 + 호출부 1곳, 템플릿 구조 변경 없음) — ppt-ooxml-specialist(TDD) →
+ooxml-code-reviewer(독립 리뷰) → 리더 경계 검증·선택 회귀 → 전체 pytest 1회 → 문서 동기화.
+기준 커밋 `24da654`(기록: `_workspace/feature_화답송_후렴슬라이드/00_request.md`).
+
+### 기술 메모
+- 삽입 시점: `missa_to_ppt.py`에서 `update_화답송()` 직후, 그 뒤의 `find_sections()` 재탐색 **전**. 이렇게 하면 이후 섹션
+  인덱스가 재탐색으로 자연히 맞는다.
+- 조건: `mass_type == 'adult' and (mass_flags['is_calendar_sunday'] or mass_flags['is_christmas'])`. 화답송 갱신이 실행된
+  경우(`'화답송_start' in sec and json_data.get('화답송')`)에만.
+- 방법: `missa_content_updaters`에 새 함수(예: `insert_화답송_refrain_slide(prs, sections)`)를 둔다. 갱신이 끝난 첫 화답송 슬라이드를
+  같은 프레젠테이션 내부 복제(`insert_slide_copy`, 원본 레이아웃 재사용 — 규칙 3·4·5)해 그 앞에 놓고, 복제본의 본문 도형에서 ○ 절
+  단락만 제거한다(후렴 단락의 pPr·run은 손대지 않음). 제목·Responsorial Psalm·전례문 도형은 그대로.
+- 본문 도형 식별은 `update_화답송()`과 같은 기준(제목 '화 답 송'·'전례문'·'Responsorial' 제외)을 쓰고, 절 단락은 인덱스 가정 대신
+  `○`로 시작하는 단락으로 찾는다(규칙 7·8·13). 후렴만 남으므로 넘침 보정은 불필요.
+- 참조 PPT가 이전 결과물이라 이미 후렴 슬라이드가 들어 있어도, `update_화답송()`이 기존 화답송 구간 전체를 지우고 다시 만들므로
+  결과는 항상 1장이다(테스트 행동 7로 확인).
+- 화답송 범위 탐지(`find_sections`)는 후렴 슬라이드에도 "화 답 송" 제목이 있어 화답송 구간에 포함된다. `validate*`가 화답송 슬라이드
+  수를 절 수와 비교하는 곳이 있으면 후렴 슬라이드를 감안하도록 확인한다.
 
 ### 단계별 체크리스트
-- [x] 1. 프로그레션 테스트 선작성(`tests/test_missa_progression.py`, 접두 `test_xmas_`) — red 확인
-- [x] 2. `missa_to_json.py`: `LITURGY_SITE_LABEL`, `fetch_html(date_str, liturgy=None)`(목록 `a.missaList`에서 전례 상세 URL 탐색)
-- [x] 3. `missa_gui.py`: `output_folder_key(..., liturgy=None)`, `_log_dir_for` 연동, `is_christmas_date()`, `_ask_liturgy_popup()`
-- [x] 4. `missa_to_ppt.py`: `resolve_mass_flags`의 `is_christmas`·`copy_hymn_scores` 확장, `is_sunday_mass` 직접 호출부 플래그 치환,
-      필수 악보 검증(2차봉헌 제외 규칙), `--전례` 인자·`parse_args` 반환값·`_run_gui_mode`/`main()` 배선·`get_json_data`/폴더 키 전달·재실행 커맨드
-- [x] 5. 기존 테스트의 `parse_args` 언패킹·팝업 모킹 갱신(규칙 20), 12/25 아닌 날짜 회귀 불변 확인
-- [x] 6. 독립 코드 리뷰 → 관련 테스트(선택 실행) → 전체 pytest 1회 → 프로그레션 승격 → 문서 동기화(README 운영자·module-notes·CLAUDE.md 필요 시)
+- [x] 1. 프로그레션 테스트 선작성(`tests/test_missa_progression.py`, 접두 `test_refrain_`) — red 확인
+      (선행: 없음 / 인수: 아래 행동 1~7이 실패로 표현됨)
+- [x] 2. `missa_content_updaters.py`에 후렴 슬라이드 삽입 함수 구현 — 행동 1~3 green (선행: 1)
+- [x] 3. `missa_to_ppt.py` 호출부 배선(조건·위치) — 행동 4~7 green (선행: 2)
+- [x] 4. 독립 코드 리뷰(ooxml-code-reviewer) 및 지적 반영(최대 2회) (선행: 3) — 통과, 경미 3건 반영(1회 왕복)
+- [~] 5. 경계 검증(`find_sections`·`validate*`가 후렴 슬라이드 포함 결과에서 정상) + 관련 클래스 선택 실행 → 전체 `pytest tests/` 1회
+      → 안정된 프로그레션 테스트를 회귀로 승격 (선행: 4)
+      — 선택 실행 통과. **전체 `pytest tests/`는 미완료**: 1회 시도가 메모리 부족으로 약 50% 지점에서 강제 중단(그때까지 실패 0),
+      사용자 지시(2026-12-01)로 재실행 생략. 승격 완료: `test_refrain_*` → `test_missa_regression.py::TestPsalmRefrainSlide`
+      (+ `test_refrain_05b` find_sections 경계 단언), 31 passed·1 skipped(새벽미사 로컬 입력 없음).
+- [x] 6. 실제 템플릿으로 20261206(주일)·20261225 밤 결과 PPT 생성 후 COM으로 열림·후렴 슬라이드 확인 (선행: 5)
+      — 스크래치 복사본에서 20261206(대림 주일 템플릿)·20261225 밤·새벽·낮·20261208(평일 대축일) 생성, 모두 검증 통과·COM 열림.
+      후렴 슬라이드는 주일·성탄 4건에만 1장(◎ 37pt, 위치 동일), 20261208에는 없음.
+- [x] 7. 문서 동기화(SPEC_성인미사·운영자 README 필요 시·module-notes) (선행: 6) — ARCHITECTURE §2.1, 성인 운영자 README 추가
 
-### 추가 발견·수정 (2026-11-21, 성탄 템플릿 실출력 검증)
-- 성탄 밤 템플릿으로 생성하니 독서·복음 본문 9장이 PowerPoint에서 빈 슬라이드로 읽힘 → 원인: `missa_reading_layout._orange_run/_white_run`의
-  fill 삽입 위치(effectLst 앞 위반). `_set_rpr_fill`로 수정, `test_rprorder_*` 15개, CLAUDE.md 규칙 30·pitfalls 로그 추가.
-- 템플릿 2종(성탄시기 폴더의 밤_20251224·낮 미사)은 `find_sections()` 전 구간 정상 인식(2차봉헌·삼종기도 없음).
-
-### 테스트 대상 행동
-1. `output_folder_key('20261225','adult','밤미사') == '20261225_밤미사'`, `liturgy=None`이면 기존 값(성인 `20261225`, 청년 `..._youth`) 불변.
-2. `resolve_mass_flags('adult','20261225')`(금요일): copy_hymn_scores=True, include_2차봉헌=False, use_weekday_display=True, is_christmas=True.
-3. `resolve_mass_flags('adult','20331225')`(일요일): copy_hymn_scores=True, include_2차봉헌=True, use_weekday_display=False.
-4. 12/25 아닌 날짜(평일 20261224, 주일 20261220)와 청년 12/25의 플래그가 변경 전과 동일하고 is_christmas=False.
-5. `fetch_html(date, liturgy)`가 고정 HTML 샘플(전례 목록 3개)에서 올바른 상세 URL을 요청한다(네트워크 모킹). 라벨이 없으면 전례명을 담은 오류.
-6. `is_christmas_date('20261225')`는 True, 다른 날짜는 False.
-7. `get_json_data(..., liturgy='낮미사')`가 `output/20261225_낮미사/`에 JSON을 저장하고 세 전례가 서로 덮어쓰지 않는다.
-8. CLI: `--전례` 지정 시 해당 전례로 진행 / 12/25 성인 생략+비`--test` → `_ask_liturgy_popup` 호출 / `--test` 생략 → 오류 종료 / 12/25 아님·청년 → 무시+경고.
-9. 필수 성가 번호·악보 검증: 12/25 평일은 4종(2차봉헌 불요), 일요일 12/25는 5종, 악보 복사 경로(copy_scores=True) 사용.
-10. 전례 선택 팝업 취소 시 `_run_gui_mode`가 `sys.exit(0)`로 종료(PPT 미생성). 12/25 아니면 팝업 미호출.
-11. 재실행 CLI 커맨드에 `--전례 {liturgy}`가 포함되고 liturgy 없으면 기존 문자열과 동일.
+### 테스트 대상 행동 (테스트 경계: 함수 단위는 새 삽입 함수 + 실제 성인 템플릿 PPT, 통합은 `missa_to_ppt` 파이프라인을 `--test` 경로로 실행)
+1. 삽입 함수 호출 후 화답송 첫 장 바로 앞에 슬라이드 1장이 늘고, 그 본문 도형에는 단락이 1개(◎로 시작)이며 문구가 다음 장 후렴과 같다.
+2. 후렴 슬라이드의 후렴 단락 XML(pPr·rPr: 크기 37pt, 탭, 줄간격)과 본문 도형 위치·크기가 다음 장의 후렴 단락·도형과 같다. 제목·"Responsorial Psalm"·
+   전례문 도형이 같은 문구로 남아 있고, 배경·레이아웃·`showMasterSp`가 다음 장과 같다.
+3. ○ 절 단락이 없다(텍스트에 '○' 없음). 다음 장(원래 첫 화답송 슬라이드)은 삽입 전과 XML이 같다.
+4. 성인 일요일(20261206) 파이프라인 결과: 후렴 슬라이드 1장 존재, 화답송 절 슬라이드 수 = 절 수.
+5. 성인 12/25(밤·새벽·낮 각각) 결과: 후렴 슬라이드 1장 존재.
+6. 성인 평일(20261202)·평일 대축일(20261208)·토요일(20261205), 청년미사 결과: 후렴 슬라이드 없음(변경 전과 동일 슬라이드 수).
+7. 이미 후렴 슬라이드가 들어 있는 PPT를 참조로 다시 생성해도 후렴 슬라이드는 1장이다. 화답송 JSON이 없으면 후렴 슬라이드를 넣지 않는다.

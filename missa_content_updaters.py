@@ -222,7 +222,8 @@ def update_복음_title_slide(prs, title_idx: int, gospel_title: str):
 
                         p.remove(br)
 
-                    p.append(new_r)
+                    # 템플릿에 따라 endParaRPr가 남아 있어 append하면 그 뒤에 붙어 슬라이드가 손상된다(20261206 성수축복).
+                    _para_append_run(p, new_r)
 
                 return
 
@@ -260,11 +261,12 @@ def _update_화답송_title_in_slide(slide, new_title: str):
 
 
 
-def update_화답송(prs, json_data: dict, sections: dict):
+def update_화답송(prs, json_data: dict, sections: dict) -> bool:
     # 주일·평일 구분 없이 슬라이드마다 ◎ 후렴 + ○ 절(2단락) 텍스트만 만든다. 악보 슬라이드를
     # 만들지 않으므로 템플릿이 옛 악보 교대 구조여도 텍스트 슬라이드(start+1)만 복제해 쓴다.
+    # 반환값: 실제로 갱신했는지. False면 참조 PPT의 옛 화답송이 그대로라 후렴 슬라이드를 만들면 안 된다(§2.3).
     if '화답송_start' not in sections or not json_data.get('화답송'):
-        return
+        return False
 
     화 = json_data['화답송']
     title = 화['title']
@@ -277,7 +279,7 @@ def update_화답송(prs, json_data: dict, sections: dict):
 
     segments = [s.strip() for s in content.split('\n') if s.strip()]
     if not segments:
-        return
+        return False
     refrain_raw = segments[0]   # ◎ 후렴
     verses = segments[1:] or ['']   # ○ 절들 — 절이 없어도 슬라이드를 전부 지우지 않도록 최소 1장
     if refrain_raw.startswith('◎ '):
@@ -312,6 +314,45 @@ def update_화답송(prs, json_data: dict, sections: dict):
             _set_화답송_content_text(shape.text_frame, refrain_text, verse_text)
             _fit_화답송_verse_to_slide(prs, prs.slides[idx], shape)
             break
+    return True
+
+
+def _화답송_body_shape(slide):
+    # update_화답송과 같은 제외 기준을 쓰되, 템플릿의 제목·본문 도형 이름이 둘 다 'object 3'이라 이름은 쓰지 않는다.
+    for shape in slide.shapes:
+        if not shape.has_text_frame:
+            continue
+        t = shape.text_frame.text.strip()
+        if not t or '화 답 송' in t or '전례문' in t or 'Responsorial' in t:
+            continue
+        if '◎' in t or '○' in t:
+            return shape
+    return None
+
+
+def insert_화답송_refrain_slide(prs, sections: dict) -> bool:
+    """update_화답송() 직후의 첫 화답송 슬라이드를 복제해 그 앞에 두고, 복제본 본문에서 ○ 절 단락만 지운다.
+    넣었으면 True. sections의 화답송_start는 update_화답송()이 같은 자리에 다시 만들므로 그대로 유효하다."""
+    start = sections.get('화답송_start')
+    if start is None or start >= len(prs.slides):
+        return False
+    if _화답송_body_shape(prs.slides[start]) is None:
+        return False
+    # 같은 프레젠테이션 내부 복제라 원본 레이아웃·p:bg·showMasterSp가 그대로 따라온다(규칙 3·4·5) — 배경을 다시 칠하지 않는다.
+    insert_slide_copy(prs, start, start)
+    body = _화답송_body_shape(prs.slides[start])
+    txBody = body.text_frame._txBody
+    paras = txBody.findall(qn('a:p'))
+    # 단락 인덱스가 아니라 ○ 기호로 절을 찾는다 — 1단락 템플릿 경로는 ◎ 단락을 앞에 새로 만들어 순서 가정이 약하다.
+    verse_ps = [p for p in paras if ''.join(t.text or '' for t in p.iter(qn('a:t'))).lstrip().startswith('○')]
+    if not verse_ps or len(verse_ps) == len(paras):
+        # 후렴 단락을 식별할 수 없는데 지우면 빈 슬라이드가 된다 — 넣지 않은 것으로 되돌린다.
+        delete_slide(prs, start)
+        print('  [경고] 화답송 후렴/절 단락을 구분하지 못해 후렴 슬라이드를 넣지 않습니다.')
+        return False
+    for p in verse_ps:
+        txBody.remove(p)
+    return True
 
 
 # 화답송 넘침 보정 (2026-11-18)

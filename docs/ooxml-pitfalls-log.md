@@ -71,6 +71,14 @@ r` 순서로 렌더링됐다. `validate_pptx_structure()`(XML 제어문자·끊�
 안전하다"고 자평했으나, append 위험을 "pPr 자식 순서"라는 기억된 형태로만 점검해 같은 원리가
 `<a:p>` 자식 레벨(run vs endParaRPr)에도 적용됨을 일반화하지 못했다.
 
+**재발 (2026-12-01):** `missa_content_updaters.update_복음_title_slide()`가 같은 패턴(run/br 제거 후
+`p.append(new_r)`)을 갖고 있었다. 그동안 쓰던 템플릿의 복음 제목 단락에는 `endParaRPr`가 없어 드러나지 않다가,
+`Template_대림시기_성수축복_20251207_대림 제2주일.pptx`(20261206 생성)의 제목 단락에 `endParaRPr`가 있어
+`pPr → endParaRPr → r`가 됐다. PowerPoint는 "일부 텍스트, 이미지, 개체 등이 손상" 경고를 띄우고 그 슬라이드의
+도형을 하나도 읽지 못했다(COM에서 도형 0개). 결과 PPT 전체에서 위반은 이 단락 하나였다. 이미 있던 헬퍼
+`missa_ooxml_utils._para_append_run()`을 쓰도록 고쳤다. 교훈: run을 단락에 붙이는 코드는 직접 `append`하지 말고
+이 헬퍼를 쓴다. 템플릿이 바뀌면 지금은 `endParaRPr`가 없는 단락에도 생길 수 있다.
+
 ---
 
 ## 슬라이드 복사 시 배경/서식 재설정 금지

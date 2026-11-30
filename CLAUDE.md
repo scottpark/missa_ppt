@@ -45,7 +45,7 @@ SPEC에 확정 결정으로 반영해 리뷰를 요청한다(열린 질문을 SP
    강제된다. 추가/교체는 `insert(0, ...)` 또는 스키마 위치에 맞게. append는 항상 맨 끝에
    붙어 순서를 깬다.
 2. **순서 스키마는 pPr 외 다른 요소에도 적용** — 예: `<a:p>`는 `pPr?→(run|br)*→endParaRPr?`.
-   `endParaRPr`가 남아있는 단락에 새 run을 append하면 순서 위반.
+   `endParaRPr`가 남아있는 단락에 새 run을 append하면 순서 위반. run 추가는 `_para_append_run()`으로(2026-12-01 복음 제목 재발).
 3. **슬라이드 복사 후 배경 재설정 금지** — `copy_slide_from_prs()`가 이미 배경을 정확히
    복사하므로 직후 `_set_slide_bg_black()` 호출 금지. 같은 프레젠테이션 내부 복제
    (`duplicate_slide`)에는 걸어도 안전.

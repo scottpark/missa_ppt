@@ -4417,3 +4417,71 @@ def test_rprorder_white_run_without_rpr_unchanged_behavior():
     out = _rpr_rl._white_run("가", r)
     assert out.find(f"{{{_RPR_A}}}rPr") is None
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 복음 제목 슬라이드: 새 run이 endParaRPr 뒤로 붙어 PowerPoint가 슬라이드를 손상으로 판정
+# (20261206 성수축복 템플릿, CLAUDE.md 함정 규칙 2 재발)
+# ─────────────────────────────────────────────────────────────────────────────
+
+import missa_content_updaters as _gto_cu  # noqa: E402
+from pptx.oxml import parse_xml as _gto_parse  # noqa: E402
+from pptx.util import Inches as _gto_Inches  # noqa: E402
+
+_GTO_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_GTO_TEMPLATE = Path(
+    "C:/Users/Scott/OneDrive/PPT 문서/10.성인 미사/10.기타 PPT문서/PPT 자동화/1.Template/대림시기/"
+    "Template_대림시기_성수축복_20251207_대림 제2주일.pptx")
+_GTO_TITLE = "마르코가 전한 거룩한 복음의 시작입니다."
+
+
+def _gto_assert_para_order(p):
+    names = [c.tag.split('}')[1] for c in p]
+    if 'pPr' in names:
+        assert names.index('pPr') == 0, names
+    if 'endParaRPr' in names:
+        assert names.index('endParaRPr') == len(names) - 1, names
+
+
+def _gto_title_para(slide):
+    for shape in slide.shapes:
+        if shape.has_text_frame:
+            for para in shape.text_frame.paragraphs:
+                if '전한 거룩한 복음' in para.text:
+                    return para
+    return None
+
+
+def test_gospel_title_order_synthetic_endpararpr_stays_last():
+    prs = _Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    tb = slide.shapes.add_textbox(0, 0, _gto_Inches(5), _gto_Inches(1))
+    txBody = tb.text_frame._txBody
+    for p in txBody.findall(f"{{{_GTO_A}}}p"):
+        txBody.remove(p)
+    txBody.append(_gto_parse(
+        f'<a:p xmlns:a="{_GTO_A}"><a:pPr algn="ctr"/>'
+        f'<a:r><a:rPr lang="ko-KR" sz="4000" b="1"/><a:t>루카가 </a:t></a:r>'
+        f'<a:r><a:rPr lang="ko-KR" sz="4000"/><a:t>전한 거룩한 복음입니다.</a:t></a:r>'
+        f'<a:endParaRPr lang="ko-KR" sz="4000"/></a:p>'))
+    _gto_cu.update_복음_title_slide(prs, 0, _GTO_TITLE)
+    p = txBody.find(f"{{{_GTO_A}}}p")
+    _gto_assert_para_order(p)
+    names = [c.tag.split('}')[1] for c in p]
+    assert names == ['pPr', 'r', 'endParaRPr'], names
+    assert p.find(f"{{{_GTO_A}}}r/{{{_GTO_A}}}rPr").get("b") == "1"
+    assert _gto_title_para(slide).text == _GTO_TITLE
+
+
+@pytest.mark.skipif(not _GTO_TEMPLATE.is_file(), reason='성수축복 템플릿 없음')
+def test_gospel_title_order_real_holy_water_template():
+    from missa_sections import find_sections as _fs
+    prs = _Presentation(str(_GTO_TEMPLATE))
+    idx = _fs(prs)['복음_title']
+    _gto_cu.update_복음_title_slide(prs, idx, _GTO_TITLE)
+    slide = prs.slides[idx]
+    para = _gto_title_para(slide)
+    assert para is not None and para.text == _GTO_TITLE
+    for shape in slide.shapes:
+        if shape.has_text_frame:
+            for p in shape.text_frame._txBody.findall(f"{{{_GTO_A}}}p"):
+                _gto_assert_para_order(p)

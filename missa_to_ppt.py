@@ -65,7 +65,7 @@ from missa_sections import find_sections, validate_pptx_structure, validate, str
 from missa_content_updaters import (
     update_title_slide, update_입당송, update_reading_title_slide, update_복음_title_slide,
     update_화답송, update_복음환호송, update_영성체송, replace_시작기도문, replace_미사후기도,
-    replace_성가, replace_성가_youth, insert_공지사항,
+    replace_성가, replace_성가_youth, insert_공지사항, insert_화답송_refrain_slide,
 )
 
 
@@ -396,6 +396,23 @@ def resolve_mass_flags(mass_type: str, date_str: str) -> dict:
         'copy_hymn_scores': copy_hymn_scores,
         'is_christmas': is_christmas,
     }
+
+
+def _wants_화답송_refrain(mass_type: str, flags: dict) -> bool:
+    """화답송 후렴 슬라이드 대상: 성인미사의 달력상 일요일 또는 12/25(SPEC_화답송_후렴슬라이드 §2.1).
+    is_sunday/use_weekday_display가 아니라 두 플래그를 직접 본다 — 평일 대축일·토요일을 끌어들이지 않기 위해서다."""
+    return mass_type == 'adult' and bool(flags['is_calendar_sunday'] or flags['is_christmas'])
+
+
+def _update_화답송_with_refrain(prs, json_data: dict, sections: dict, mass_type: str, flags: dict) -> bool:
+    """화답송을 갱신하고, 대상 미사면 첫 장 앞에 후렴 슬라이드를 넣는다. 화답송을 갱신했는지 반환한다.
+    후렴 슬라이드는 갱신이 실제로 일어났을 때만 넣는다 — 데이터가 비어 갱신을 건너뛰면 참조 PPT의 옛 화답송이
+    남아 있어 그 후렴을 복제하게 된다(§2.3)."""
+    updated = update_화답송(prs, json_data, sections)
+    if updated and _wants_화답송_refrain(mass_type, flags):
+        if insert_화답송_refrain_slide(prs, sections):
+            print('  화답송 후렴 슬라이드 추가')
+    return updated
 
 
 def _missing_score_labels(files: dict, hymn_numbers: dict, flags: dict) -> list:
@@ -1039,7 +1056,8 @@ def main():
 
         print('  화답송...')
 
-        update_화답송(prs, json_data, sec)
+        # 후렴 슬라이드는 다음 find_sections 재탐색 전에 넣어야 이후 섹션 인덱스가 재탐색으로 자연히 맞는다.
+        _update_화답송_with_refrain(prs, json_data, sec, mass_type, mass_flags)
 
 
     # 섹션 재탐색

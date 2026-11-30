@@ -48,12 +48,14 @@ MASS_CASES = [
         "id": "sunday",
         "date": "20260712",
         "is_sunday": True,
+        "expects_psalm_refrain": True,   # 성인 달력상 일요일 → 화답송 후렴 슬라이드(2026-12-01)
         "hymns": {"입당": "329", "봉헌": "221", "성체": "156", "2차봉헌": "221", "파견": "25"},
     },
     {
         "id": "weekday",
         "date": "20260624",
         "is_sunday": False,
+        "expects_psalm_refrain": False,
         "hymns": {"입당": "329", "봉헌": "221", "성체": "156", "파견": "25"},
     },
 ]
@@ -435,12 +437,21 @@ def test_화답송_pattern_matches_mass_type(generated_case):
         if any(sh.shape_type == MSO_SHAPE_TYPE.PICTURE for sh in prs.slides[i].shapes)
     ]
     assert not problems, "\n".join(problems)
-    # 슬라이드 수 = 절 수, 모든 슬라이드에 ◎ 후렴
+    # 절 슬라이드 수 = 절 수, 모든 슬라이드에 ◎ 후렴. 후렴 슬라이드 대상(성인 일요일·12/25)은 맨 앞에 ○ 없는
+    # 후렴 슬라이드가 1장 더 있다(2026-12-01 SPEC_화답송_후렴슬라이드). is_sunday와 대상 범위가 달라 별도 키로 둔다.
     lines = [l.strip() for l in json_data["화답송"]["content"].split("\n") if l.strip()]
-    assert e - s == len(lines) - 1, (e - s, len(lines) - 1)
-    for i in range(s, e):
-        body = " ".join(sh.text_frame.text for sh in prs.slides[i].shapes if sh.has_text_frame)
-        assert "◎" in body, f"화답송 슬라이드 {i + 1}: ◎ 후렴 없음"
+    texts = [" ".join(sh.text_frame.text for sh in prs.slides[i].shapes if sh.has_text_frame)
+             for i in range(s, e)]
+    if generated_case["case"]["expects_psalm_refrain"]:
+        assert "○" not in texts[0], f"화답송 슬라이드 {s + 1}: 후렴 슬라이드에 ○ 절이 있음"
+        verse_texts = texts[1:]
+    else:
+        verse_texts = texts
+    assert len(verse_texts) == len(lines) - 1, (len(verse_texts), len(lines) - 1)
+    for k, body in enumerate(texts):
+        assert "◎" in body, f"화답송 슬라이드 {s + k + 1}: ◎ 후렴 없음"
+    for k, body in enumerate(verse_texts):
+        assert "○" in body, f"화답송 절 슬라이드 {k + 1}: ○ 절 없음"
 
 
 def test_hymn_score_copy_matches_mass_type(generated_case):
@@ -4075,3 +4086,343 @@ def test_성탄_템플릿_복음환호송_alleluia_style_preserved(name):
         got = _al_body_style(prs, sections, para_idx)
         assert want is not None and got is not None
         assert got == want, (name, para_idx, want, got)
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 화답송 후렴 슬라이드 (2026-12-01, SPEC_화답송_후렴슬라이드.md) — progression에서 승격
+# 성인 달력상 일요일·12/25에는 화답송 첫 장 앞에 후렴(◎)만 있는 슬라이드 1장을 넣는다(평일·청년 제외).
+# 단위: insert_화답송_refrain_slide + 날짜 판정 + 배선 seam, 실제 성인 템플릿(git 추적 20260712 +
+#   OneDrive 성탄-밤 템플릿, 없으면 skip). 통합: 20260712(일)/20260624(수) 생성 결과(_gen_helper) +
+#   12/25 밤·새벽·낮(git 미추적 output/20261225_* 입력이 없으면 skip — 환경 제약이지 실패가 아님).
+# ═══════════════════════════════════════════════════════════════════════════
+
+import os as _rf_os  # noqa: E402
+import shutil as _rf_shutil  # noqa: E402
+from lxml import etree as _rf_etree  # noqa: E402
+
+_REFRAIN_ONEDRIVE_TEMPLATES = (
+    Path.home() / "OneDrive" / "PPT 문서" / "10.성인 미사" / "10.기타 PPT문서" / "PPT 자동화" / "1.Template"
+)
+
+
+_REFRAIN_TEMPLATES = {
+    "sunday_fixture": REPO_ROOT / "output" / "20260712" / "Template_20260628_연중 제13주일 (교황주일).pptx",
+    "xmas_night": _REFRAIN_ONEDRIVE_TEMPLATES / "성탄시기" / "Template_주님 성탄 대축일-밤_20251224.pptx",
+}
+
+
+_REFRAIN_JSON = REPO_ROOT / "output" / "20260712" / "missa_20260712.json"
+
+
+_REFRAIN_EXCLUDE_KW = ("화 답 송", "화답송", "Responsorial", "전례문")
+
+
+def _refrain_body_shape(slide):
+    """◎/○ 본문 도형. 템플릿에서 제목과 본문 도형 이름이 둘 다 'object 3'이라 이름이 아니라 텍스트로 고른다."""
+    for sh in slide.shapes:
+        if not sh.has_text_frame:
+            continue
+        t = sh.text_frame.text
+        if any(k in t for k in _REFRAIN_EXCLUDE_KW):
+            continue
+        if "◎" in t or "○" in t:
+            return sh
+    return None
+
+
+def _refrain_slide_text(slide):
+    return "\n".join(sh.text_frame.text for sh in slide.shapes if sh.has_text_frame)
+
+
+def _refrain_xml(el):
+    return _rf_etree.tostring(el)
+
+
+@pytest.fixture(params=sorted(_REFRAIN_TEMPLATES))
+def refrain_case(request, monkeypatch):
+    """화답송 갱신을 마친 템플릿에 후렴 슬라이드를 넣은 상태(삽입 전 스냅샷 포함)."""
+    from missa_content_updaters import insert_화답송_refrain_slide
+    path = _REFRAIN_TEMPLATES[request.param]
+    if not path.is_file():
+        pytest.skip(f"템플릿 파일 없음, 이 환경에서는 검증 불가(git 미추적 로컬 데이터): {path}")
+    # 넘침 보정의 COM 실측은 이 테스트의 관심사가 아니다(느리고 PowerPoint 상태에 좌우된다).
+    monkeypatch.setattr(rl, "_COM_DISABLED", [True])
+    json_data = json.loads(_REFRAIN_JSON.read_text(encoding="utf-8"))
+    prs = Presentation(str(path))
+    sec = m.find_sections(prs)
+    m.update_화답송(prs, json_data, sec)
+    sec = m.find_sections(prs)   # 절 수만큼 슬라이드가 바뀐 뒤 기준(삽입 전)
+    start = sec["화답송_start"]
+    before_n = len(prs.slides)
+    first_xml = _refrain_xml(prs.slides[start].element)
+    sec_before = dict(sec)
+    inserted = insert_화답송_refrain_slide(prs, sec)
+    return {"prs": prs, "start": start, "sec_before": sec_before, "before_n": before_n, "first_xml": first_xml,
+            "inserted": inserted, "json": json_data, "name": request.param}
+
+
+def _refrain_fresh_sunday_prs(monkeypatch):
+    path = _REFRAIN_TEMPLATES["sunday_fixture"]
+    if not path.is_file():
+        pytest.skip("주일 회귀 픽스처(output/20260712 템플릿) 없음")
+    monkeypatch.setattr(rl, "_COM_DISABLED", [True])
+    prs = Presentation(str(path))
+    return prs, m.find_sections(prs)
+
+
+def _refrain_psalm_slides(path):
+    prs = Presentation(str(path))
+    sec = m.find_sections(prs)
+    s, e = sec["화답송_start"], sec["화답송_end"]
+    return [_refrain_slide_text(prs.slides[i]) for i in range(s, e)]
+
+
+def _refrain_n_verses(json_path):
+    data = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    return len([l for l in data["화답송"]["content"].split("\n") if l.strip()]) - 1
+
+
+def _refrain_assert_has_refrain(texts, n_verses):
+    assert "◎" in texts[0] and "○" not in texts[0], texts[0]
+    assert all("◎" in t and "○" in t for t in texts[1:]), texts
+    assert len(texts) - 1 == n_verses, (len(texts), n_verses)
+
+
+_REFRAIN_XMAS_CACHE = {}
+
+
+def _refrain_generate_christmas(liturgy):
+    """output/20261225_{전례}/의 입력(템플릿·JSON)으로 임시 폴더에서 결과 PPT를 만든다. 입력이 없으면 skip."""
+    if liturgy in _REFRAIN_XMAS_CACHE:
+        return _REFRAIN_XMAS_CACHE[liturgy]
+    folder = f"20261225_{liturgy}"
+    src = REPO_ROOT / "output" / folder
+    if not (src / "missa_20261225.json").is_file() or not any(src.glob("Template_*.pptx")):
+        pytest.skip(f"output/{folder}/ 에 missa_20261225.json·Template_*.pptx 입력 없음(git 미추적 로컬 데이터라 이 환경에서는 검증 불가)")
+    root = Path(_gen._temp_root()) / "refrain_xmas"
+    dst = root / "output" / folder
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in src.iterdir():
+        if not f.is_file() or f.name.startswith("~$"):
+            continue
+        if f.suffix.lower() == ".pptx" and f.name.startswith("20261225_"):
+            continue   # 예전 결과 PPT는 입력이 아니다
+        _rf_shutil.copy2(f, dst / f.name)
+    cfg = root / "config.json"
+    common = Path.home() / "OneDrive" / "PPT 문서" / "00.공용 PPT"
+    cfg.write_text(json.dumps({"onedrive_common_folder": str(common)} if common.is_dir() else {}),
+                   encoding="utf-8")
+    args = [sys.executable, str(REPO_ROOT / "missa_to_ppt.py"), "20261225", "--전례", liturgy,
+            "--입당", "329", "--봉헌", "221", "--성체", "156", "--파견", "25"]
+    env = dict(_rf_os.environ, MISSA_CONFIG_FILE=str(cfg))
+    r = subprocess.run(args, cwd=root, capture_output=True, text=True, encoding="utf-8", env=env)
+    assert r.returncode == 0, f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}"
+    assert "모든 검증 통과!" in r.stdout, r.stdout
+    outs = [f for f in dst.glob("20261225_*.pptx") if not f.name.startswith("~$")]
+    assert outs
+    _REFRAIN_XMAS_CACHE[liturgy] = (max(outs, key=lambda f: f.stat().st_mtime), dst / "missa_20261225.json")
+    return _REFRAIN_XMAS_CACHE[liturgy]
+
+
+class TestPsalmRefrainSlide:
+    """화답송 후렴 슬라이드(성인 주일·12/25) — 단위·배선·통합 회귀."""
+
+    def test_refrain_01_one_slide_before_first_psalm_with_only_refrain(self, refrain_case):
+        """행동 1: 슬라이드 1장 증가, 화답송 첫 장 바로 앞, 본문 단락 1개(◎), 다음 장 후렴과 같은 문구."""
+        prs, start = refrain_case["prs"], refrain_case["start"]
+        assert refrain_case["inserted"] is True
+        assert len(prs.slides) == refrain_case["before_n"] + 1
+        refrain_body = _refrain_body_shape(prs.slides[start])
+        next_body = _refrain_body_shape(prs.slides[start + 1])
+        assert refrain_body is not None and next_body is not None
+        paras = refrain_body.text_frame.paragraphs
+        assert len(paras) == 1, [p.text for p in paras]
+        assert paras[0].text.startswith("◎"), paras[0].text
+        assert paras[0].text == next_body.text_frame.paragraphs[0].text
+
+    def test_refrain_02_format_geometry_and_other_shapes_match_next(self, refrain_case):
+        """행동 2: 후렴 단락 XML(pPr·rPr)·본문 도형 위치/크기, 제목·Responsorial·전례문 문구, 배경·레이아웃·showMasterSp가 다음 장과 같다."""
+        from pptx.oxml.ns import qn
+        prs, start = refrain_case["prs"], refrain_case["start"]
+        s_ref, s_next = prs.slides[start], prs.slides[start + 1]
+        b_ref, b_next = _refrain_body_shape(s_ref), _refrain_body_shape(s_next)
+        p_ref = b_ref.text_frame.paragraphs[0]._p
+        p_next = b_next.text_frame.paragraphs[0]._p
+        assert _refrain_xml(p_ref) == _refrain_xml(p_next)
+        assert (b_ref.left, b_ref.top, b_ref.width, b_ref.height) == (
+            b_next.left, b_next.top, b_next.width, b_next.height)
+        body_pr_ref = b_ref.text_frame._txBody.find(qn("a:bodyPr"))
+        body_pr_next = b_next.text_frame._txBody.find(qn("a:bodyPr"))
+        assert _refrain_xml(body_pr_ref) == _refrain_xml(body_pr_next)
+
+        def others(slide, body):
+            return [(sh.shape_id, sh.text_frame.text if sh.has_text_frame else None,
+                     sh.left, sh.top, sh.width, sh.height)
+                    for sh in slide.shapes if sh.shape_id != body.shape_id]
+
+        assert others(s_ref, b_ref) == others(s_next, b_next)
+        texts = _refrain_slide_text(s_ref)
+        assert "화 답 송" in texts or "화답송" in texts
+        assert s_ref.slide_layout.part is s_next.slide_layout.part
+        assert s_ref.element.get("showMasterSp") == s_next.element.get("showMasterSp")
+        bg_ref = s_ref.element.find(qn("p:cSld")).find(qn("p:bg"))
+        bg_next = s_next.element.find(qn("p:cSld")).find(qn("p:bg"))
+        assert (None if bg_ref is None else _refrain_xml(bg_ref)) == (
+            None if bg_next is None else _refrain_xml(bg_next))
+
+    def test_refrain_03_no_verse_and_next_slide_untouched(self, refrain_case):
+        """행동 3: 후렴 슬라이드에 ○ 절이 없고, 원래 첫 화답송 슬라이드는 삽입 전과 XML이 같다."""
+        prs, start = refrain_case["prs"], refrain_case["start"]
+        assert "○" not in _refrain_slide_text(prs.slides[start])
+        assert _refrain_xml(prs.slides[start + 1].element) == refrain_case["first_xml"]
+        assert "○" in _refrain_slide_text(prs.slides[start + 1])
+
+    def test_refrain_03b_paragraph_child_order_and_structure_valid(self, refrain_case, tmp_path):
+        """후렴 단락은 pPr?→run*→endParaRPr? 순서이고, 저장 결과가 구조 검증을 통과한다(규칙 1·2)."""
+        prs, start = refrain_case["prs"], refrain_case["start"]
+        txBody = _refrain_body_shape(prs.slides[start]).text_frame._txBody
+        rank = {"pPr": 0, "r": 1, "br": 1, "fld": 1, "endParaRPr": 2}
+        for p in txBody.iterchildren("{http://schemas.openxmlformats.org/drawingml/2006/main}p"):
+            order = [rank[_rf_etree.QName(c).localname] for c in p]
+            assert order == sorted(order)
+        out = tmp_path / "refrain.pptx"
+        prs.save(str(out))
+        assert m.validate_pptx_structure(str(out)) == []
+
+    def test_refrain_04_no_psalm_section_inserts_nothing(self):
+        """화답송 구간이 없으면 아무것도 넣지 않는다."""
+        from missa_content_updaters import insert_화답송_refrain_slide
+        path = _REFRAIN_TEMPLATES["sunday_fixture"]
+        if not path.is_file():
+            pytest.skip("주일 회귀 픽스처(output/20260712 템플릿) 없음")
+        prs = Presentation(str(path))
+        n = len(prs.slides)
+        assert insert_화답송_refrain_slide(prs, {}) is False
+        assert len(prs.slides) == n
+
+    def test_refrain_05_regenerate_from_output_with_refrain_keeps_one(self, refrain_case):
+        """행동 7(앞): 후렴 슬라이드가 이미 있는 PPT를 참조로 다시 갱신해도 후렴 슬라이드는 1장, 절 슬라이드 = 절 수."""
+        from missa_content_updaters import insert_화답송_refrain_slide
+        prs, json_data = refrain_case["prs"], refrain_case["json"]
+        sec = m.find_sections(prs)
+        assert sec["화답송_start"] == refrain_case["start"]   # 후렴 슬라이드도 화답송 구간에 포함된다
+        m.update_화답송(prs, json_data, sec)
+        assert insert_화답송_refrain_slide(prs, sec) is True
+        sec2 = m.find_sections(prs)
+        s, e = sec2["화답송_start"], sec2["화답송_end"]
+        slides = [prs.slides[i] for i in range(s, e)]
+        refrain_only = [i for i, sl in enumerate(slides) if "○" not in _refrain_slide_text(sl)]
+        assert refrain_only == [0]
+        n_verses = len([l for l in json_data["화답송"]["content"].split("\n") if l.strip()]) - 1
+        assert e - s - 1 == n_verses
+
+    def test_refrain_05b_find_sections_boundaries_shift_by_one(self, refrain_case):
+        """경계면: 후렴 슬라이드 포함 결과에서 find_sections()가 화답송 구간·이후 섹션을 한 장씩 밀어 정확히 탐지한다.
+        (제1독서는 그대로, 화답송_end/뒤 섹션은 +1, 후렴 슬라이드가 화답송_start 자리에 포함)"""
+        prs, before = refrain_case["prs"], refrain_case["sec_before"]
+        after = m.find_sections(prs)
+        assert after["화답송_start"] == before["화답송_start"]
+        assert after["화답송_end"] == before["화답송_end"] + 1
+        for key in ("제1독서_start", "제1독서_end"):
+            if key in before:
+                assert after[key] == before[key], key
+        shifted = [k for k in ("제2독서_title", "제2독서_start", "복음환호송", "복음_title", "복음_start", "복음_end")
+                   if k in before]
+        assert shifted, before
+        for key in shifted:
+            assert after[key] == before[key] + 1, (key, before[key], after[key])
+        # 구간의 첫 장은 후렴(○ 없음), 나머지는 모두 ○ 절 — 키가 실제로 그 슬라이드를 가리키는지
+        s, e = after["화답송_start"], after["화답송_end"]
+        assert "○" not in _refrain_slide_text(prs.slides[s])
+        assert all("○" in _refrain_slide_text(prs.slides[i]) for i in range(s + 1, e))
+
+    @pytest.mark.parametrize("mass_type,date_str,expected", [
+        ("adult", "20261206", True),    # 일요일
+        ("adult", "20261225", True),    # 성탄(금)
+        ("adult", "20331225", True),    # 성탄이 일요일 — 판정 1회라 1장
+        ("adult", "20261202", False),   # 평일
+        ("adult", "20261208", False),   # 평일 대축일
+        ("adult", "20261205", False),   # 토요일
+        ("youth", "20261205", False),   # 청년(토요일 실행)
+        ("youth", "20261206", False),
+        ("youth", "20261225", False),
+    ])
+    def test_refrain_06_wanted_by_mass_type_and_date(self, mass_type, date_str, expected):
+        """행동 4~6의 날짜 판정: 성인 달력상 일요일 또는 12/25만."""
+        flags = m.resolve_mass_flags(mass_type, date_str)
+        assert m._wants_화답송_refrain(mass_type, flags) is expected
+
+    def test_refrain_07_update_화답송_reports_whether_it_updated(self, monkeypatch):
+        """§2.3 근거: update_화답송은 실제로 갱신했을 때만 True — 데이터 없음·공백 content·구간 없음은 False."""
+        json_data = json.loads(_REFRAIN_JSON.read_text(encoding="utf-8"))
+        prs, sec = _refrain_fresh_sunday_prs(monkeypatch)
+        assert m.update_화답송(prs, {}, sec) is False
+        assert m.update_화답송(prs, {"화답송": None}, sec) is False
+        assert m.update_화답송(prs, {"화답송": {"title": "t", "content": " \n  \n"}}, sec) is False
+        assert m.update_화답송(prs, json_data, {}) is False
+        assert m.update_화답송(prs, json_data, sec) is True
+
+    @pytest.mark.parametrize("content", ["", "   \n \n"])
+    def test_refrain_07b_blank_psalm_content_inserts_no_refrain(self, monkeypatch, content):
+        """행동 7(뒤)·§2.3: 화답송 JSON은 있으나 content가 비면 화답송을 갱신하지 않으므로 후렴 슬라이드도 없다."""
+        prs, sec = _refrain_fresh_sunday_prs(monkeypatch)
+        n = len(prs.slides)
+        xmls = [_refrain_xml(s.element) for s in prs.slides]
+        flags = m.resolve_mass_flags("adult", "20261206")
+        data = {"화답송": {"title": "시편", "content": content}}
+        assert m._update_화답송_with_refrain(prs, data, sec, "adult", flags) is False
+        assert len(prs.slides) == n
+        assert [_refrain_xml(s.element) for s in prs.slides] == xmls
+
+    def test_refrain_07c_seam_inserts_refrain_only_when_wanted(self, monkeypatch):
+        """배선 seam: 성인 일요일이면 갱신 + 후렴 1장, 평일이면 갱신만."""
+        json_data = json.loads(_REFRAIN_JSON.read_text(encoding="utf-8"))
+        n_verses = len([l for l in json_data["화답송"]["content"].split("\n") if l.strip()]) - 1
+        for date_str, extra in (("20261206", 1), ("20261202", 0)):
+            prs, sec = _refrain_fresh_sunday_prs(monkeypatch)
+            flags = m.resolve_mass_flags("adult", date_str)
+            assert m._update_화답송_with_refrain(prs, json_data, sec, "adult", flags) is True
+            sec2 = m.find_sections(prs)
+            assert sec2["화답송_end"] - sec2["화답송_start"] == n_verses + extra, date_str
+
+    def test_refrain_07d_rollback_when_first_slide_has_no_verse(self, monkeypatch):
+        """롤백 경로: 첫 화답송 슬라이드에 ○ 단락이 없으면 False, 슬라이드 수·원래 첫 장 XML 불변."""
+        from pptx.oxml.ns import qn
+        from missa_content_updaters import insert_화답송_refrain_slide
+        json_data = json.loads(_REFRAIN_JSON.read_text(encoding="utf-8"))
+        prs, sec = _refrain_fresh_sunday_prs(monkeypatch)
+        m.update_화답송(prs, json_data, sec)
+        start = sec["화답송_start"]
+        txBody = _refrain_body_shape(prs.slides[start]).text_frame._txBody
+        for p in list(txBody.findall(qn("a:p"))):
+            if "".join(t.text or "" for t in p.iter(qn("a:t"))).lstrip().startswith("○"):
+                txBody.remove(p)
+        n = len(prs.slides)
+        first_xml = _refrain_xml(prs.slides[start].element)
+        assert insert_화답송_refrain_slide(prs, sec) is False
+        assert len(prs.slides) == n
+        assert _refrain_xml(prs.slides[start].element) == first_xml
+
+
+    # --- 통합: missa_to_ppt.py 파이프라인 -------------------------------------------
+
+    def test_refrain_08_pipeline_sunday_fixture(self):
+        """행동 4: 성인 일요일(20260712) 결과 — 후렴 슬라이드 1장, 절 슬라이드 수 = 절 수, 내부 검증 통과."""
+        path = _gen.generated_path("20260712")
+        _refrain_assert_has_refrain(_refrain_psalm_slides(path), _refrain_n_verses(_REFRAIN_JSON))
+        assert m.validate_pptx_structure(str(path)) == []
+
+    def test_refrain_09_pipeline_weekday_fixture_unchanged(self):
+        """행동 6: 성인 평일(20260624) 결과 — 후렴 슬라이드 없음."""
+        path = _gen.generated_path("20260624")
+        texts = _refrain_psalm_slides(path)
+        assert all("○" in t for t in texts), texts
+        assert len(texts) == _refrain_n_verses(REPO_ROOT / "output" / "20260624" / "missa_20260624.json")
+
+    @pytest.mark.parametrize("liturgy", ["밤미사", "새벽미사", "낮미사"])
+    def test_refrain_10_pipeline_christmas(self, liturgy):
+        """행동 5: 성인 12/25(금) 밤·새벽·낮 결과 — 후렴 슬라이드 1장, 절 슬라이드 수 = 절 수."""
+        path, json_path = _refrain_generate_christmas(liturgy)
+        _refrain_assert_has_refrain(_refrain_psalm_slides(path), _refrain_n_verses(json_path))
+        assert m.validate_pptx_structure(str(path)) == []

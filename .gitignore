@@ -57,3 +57,7 @@ _golden_check_tmp/
 
 # missa_onedrive.py의 MSAL 토큰 캐시(로그인 세션 — 계정별 비밀 상태) — 커밋 대상 아님.
 msal_token_cache.bin
+
+# 참고용 전례시기 자료(개인 정리 문서) — 커밋 대상 아님.
+/docs/전례시기별 날짜_2026_2027.md
+/docs/전례시기별_미사_차이점_최종 (브로큰베이교구 한인천주교회).md
