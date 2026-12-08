@@ -4497,3 +4497,111 @@ class TestGospelTitleRunOrder:
             if shape.has_text_frame:
                 for p in shape.text_frame._txBody.findall(f"{{{_GTO_A}}}p"):
                     _gto_assert_para_order(p)
+
+
+
+# ---------------------------------------------------------------------------
+# 복음 끝 안내문 제거 (2026-12-09, SPEC_독서복음_본문처리.md — 프로그레션에서 승격)
+# 20261203 페이지 HTML 구조를 본뜬 조각으로 parse_section()을 실행한다(네트워크 사용 안 함).
+# ---------------------------------------------------------------------------
+import missa_to_json as _gn_m2j  # noqa: E402
+from bs4 import BeautifulSoup as _GnSoup  # noqa: E402
+
+_GN_GOSPEL_BODY = (
+    "<div>그때에 예수님께서 제자들에게 말씀하셨다.</div>\n"
+    "<div>26 그러나 나의 이 말을 듣고 실행하지 않는 자는 모두</div>\n"
+    "<div>완전히 무너지고 말았다.”</div>\n"
+)
+_GN_NOTE = "&lt;또는, 기념일 독서(1코린 9,16-19.22-23)와 복음(마르 16,15-20ㄴ)을 봉독할 수 있다.&gt;"
+_GN_NOTE_TEXT = "<또는, 기념일 독서(1코린 9,16-19.22-23)와 복음(마르 16,15-20ㄴ)을 봉독할 수 있다.>"
+
+
+def _gn_page(h4_name, header_html, tjustify_inner):
+    return (
+        '<html><body><div class="bottompadding-sm">'
+        f'<h4>{h4_name}</h4>{header_html}'
+        '<div class="row tjustify"><div class="col-12 col-12-xsmall">'
+        f'{tjustify_inner}'
+        '</div></div></div></body></html>'
+    )
+
+
+def _gn_gospel(tail_html, body=_GN_GOSPEL_BODY):
+    header = '<div>✠ 마태오가 전한 거룩한 복음입니다.<h5 class="float-right">7,21.24-27</h5></div>'
+    inner = f"<div>{body}<div>주님의 말씀입니다.</div></div>\n{tail_html}"
+    return _GnSoup(_gn_page("복음", header, inner), "html.parser")
+
+
+_GN_EXPECTED_END = "완전히 무너지고 말았다.”"
+
+
+class TestGospelTrailingNote:
+    """missa_to_json 복음 끝 `<…>` 안내문 제거(HTML 조각, 네트워크 없음)."""
+
+    def test_gospel_note_20261203_structure_strips_note_and_response(self):
+        soup = _gn_gospel(f"<div>◎ 그리스도님, 찬미합니다.<br/><br/><div>{_GN_NOTE}</div></div>")
+        content = _gn_m2j.parse_section(soup, "복음")["content"]
+        assert content.endswith(_GN_EXPECTED_END), content
+        assert "주님의 말씀입니다" not in content
+        assert "그리스도님, 찬미합니다" not in content
+        assert "<또는" not in content
+
+
+    def test_gospel_note_logged_once_to_stdout(self, capsys):
+        soup = _gn_gospel(f"<div>◎ 그리스도님, 찬미합니다.<br/><br/><div>{_GN_NOTE}</div></div>")
+        _gn_m2j.parse_section(soup, "복음")
+        out = capsys.readouterr().out
+        assert out.count(f"[안내] 복음 끝 안내문 제거: {_GN_NOTE_TEXT}") == 1, out
+
+
+    def test_gospel_note_no_log_without_note(self, capsys):
+        soup = _gn_gospel("<div>◎ 그리스도님, 찬미합니다.</div>")
+        _gn_m2j.parse_section(soup, "복음")
+        assert "[안내]" not in capsys.readouterr().out
+
+
+    def test_gospel_note_two_trailing_notes_removed_middle_kept(self, capsys):
+        body = (
+            "<div>그때에 예수님께서 제자들에게 말씀하셨다.</div>\n"
+            "<div>&lt;중간 안내&gt;</div>\n"
+            "<div>완전히 무너지고 말았다.”</div>\n"
+        )
+        soup = _gn_gospel(
+            "<div>◎ 그리스도님, 찬미합니다.<br/><div>&lt;첫째 안내&gt;</div>"
+            "<div>&lt;둘째 안내&gt;</div></div>",
+            body=body,
+        )
+        content = _gn_m2j.parse_section(soup, "복음")["content"]
+        assert content == "그때에 예수님께서 제자들에게 말씀하셨다. <중간 안내> 완전히 무너지고 말았다.”"
+        out = capsys.readouterr().out
+        assert "[안내] 복음 끝 안내문 제거: <첫째 안내>" in out
+        assert "[안내] 복음 끝 안내문 제거: <둘째 안내>" in out
+        assert "<중간 안내>" not in out
+
+
+    def test_gospel_note_plain_gospel_content_unchanged(self):
+        # 20261206 구조: 본문 일부가 중첩 div 안에 있고 응답 쌍이 따로 있다.
+        body = (
+            "<div>1 하느님의 아드님 예수 그리스도의 복음의 시작.</div>\n"
+            "<div>\n<div>2 이사야 예언자의 글에</div>\n</div>\n"
+            "<div>그분께서는 너희에게 성령으로 세례를 주실 것이다.”</div>\n"
+        )
+        soup = _gn_gospel("<div>◎ 그리스도님, 찬미합니다.</div>", body=body)
+        content = _gn_m2j.parse_section(soup, "복음")["content"]
+        assert content == (
+            "1 하느님의 아드님 예수 그리스도의 복음의 시작. 2 이사야 예언자의 글에 "
+            "그분께서는 너희에게 성령으로 세례를 주실 것이다.”"
+        )
+
+
+    def test_gospel_note_first_reading_out_of_scope(self):
+        header = '<div>▥ 이사야 예언서의 말씀입니다.<h5 class="float-right">26,1-6</h5></div>'
+        inner = (
+            "<div><div>1 그날 유다 땅에서는 이러한 노래가 불리리라.</div>\n"
+            "<div>주님의 말씀입니다.</div></div>\n"
+            f"<div>◎ 하느님, 감사합니다.<br/><br/><div>{_GN_NOTE}</div></div>"
+        )
+        soup = _GnSoup(_gn_page("제1독서", header, inner), "html.parser")
+        content = _gn_m2j.parse_section(soup, "제1독서")["content"]
+        # 수정 전 동작 그대로: 응답 div의 직접 텍스트는 수집되지 않고 안내문은 남는다.
+        assert content == f"1 그날 유다 땅에서는 이러한 노래가 불리리라. 주님의 말씀입니다. {_GN_NOTE_TEXT}"

@@ -5,7 +5,7 @@ import re
 import sys
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 BASE_URL = "https://missa.cbck.or.kr/DailyMissa/"
 
@@ -82,8 +82,47 @@ def extract_content_lines(block) -> list[str]:
     return lines
 
 
-def build_content(block) -> str:
-    lines = extract_content_lines(block)
+def extract_gospel_lines(block) -> list[str]:
+    """복음 전용 줄 수집: leaf div에 더해, 자식 div가 있는 div의 직접 텍스트도 줄로 모은다.
+
+    20261203처럼 응답 줄과 안내문이 `<div>◎ 그리스도님, 찬미합니다.<br/><div>&lt;또는, …&gt;</div></div>`로
+    겹쳐 있으면 leaf div만으로는 응답 줄이 빠진다. 직접 텍스트가 공백뿐인 래퍼 div는 줄을 만들지 않으므로
+    평소 복음의 결과는 extract_content_lines()와 같다.
+    """
+    tjustify = block.find("div", class_="tjustify")
+    if not tjustify:
+        return []
+    lines = []
+    for div in tjustify.find_all("div"):
+        if div.find("div"):
+            # type 비교로 Comment·CData(NavigableString 하위 클래스)를 거른다.
+            text = "".join(
+                str(c) for c in div.children if type(c) is NavigableString
+            ).strip()
+        else:
+            text = div.get_text(strip=True)
+        if text:
+            lines.append(text)
+    return lines
+
+
+def strip_trailing_notes(lines: list[str], section_name: str) -> list[str]:
+    """본문 끝에서 줄 전체가 `<…>`인 안내문(예: '<또는, 기념일 독서(…)와 복음(…)을 봉독할 수 있다.>')을
+    모두 떼어 내고, 떼어 낸 줄을 로그에 한 줄씩 남긴다. 본문 중간의 `<…>` 줄은 그대로 둔다."""
+    lines = list(lines)
+    removed = []
+    while lines and lines[-1].startswith("<") and lines[-1].endswith(">"):
+        removed.append(lines.pop())
+    for note in reversed(removed):
+        print(f"[안내] {section_name} 끝 안내문 제거: {note}")
+    return lines
+
+
+def build_content(block, section_name: str = "") -> str:
+    if section_name == "복음":
+        lines = strip_trailing_notes(extract_gospel_lines(block), section_name)
+    else:
+        lines = extract_content_lines(block)
     return "\n".join(lines)
 
 
@@ -150,7 +189,7 @@ def parse_section(soup, section_name: str):
         title = reading_info["title"]
         chapter_verse = reading_info["chapter_verse"]
 
-    content = build_content(block)
+    content = build_content(block, section_name)
 
     if not content:
         return None

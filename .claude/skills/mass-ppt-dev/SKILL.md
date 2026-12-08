@@ -94,6 +94,18 @@ IMPLEMENTATION_PLAN 승인 후 사용자 개입 없이 자동으로 이어진다
      `ooxml-code-reviewer`(리뷰) → 리더가 `boundary-verification` 절차 직접 수행 또는
      `regression-qa` 1회 호출 → Phase 7(문서 동기화)로 진행. **경량 경로에서도 TDD와 독립
      리뷰는 생략하지 않는다** — 국소적이라고 해서 품질 게이트를 건너뛰지 않는다
+   - **경량 경로 중 PPT·OOXML·COM을 건드리지 않는 수정**(크롤러·JSON 생성 `missa_to_json.py`, 그 밖에
+     PPT 파일을 읽거나 쓰지 않는 코드, 2026-12-09 사용자 지정) → **리더 직접 경로**: 리더(메인 세션)가
+     `tdd-progression-testing` 절차로 직접 테스트 선작성→구현한다. 독립 리뷰는 `ooxml-code-reviewer` 대신
+     범용 리뷰 서브에이전트(`subagent_type: "general-purpose"`, `model: "opus"`, 읽기 전용 지시)에게
+     **diff와 IMPLEMENTATION_PLAN(또는 SPEC)만** 넘겨 맡긴다 — 리더의 작업 노트·추론은 넘기지 않는다(독립성 유지).
+     이후 회귀 검증 → Phase 7(문서 동기화)은 경량 경로와 같다.
+     - 근거: specialist·ooxml-code-reviewer의 전문성(CLAUDE.md OOXML·COM 함정 규칙)이 쓰이지 않는 작업에서
+       서브에이전트를 새로 띄우면 리더가 이미 확인한 원인·HTML 구조를 다시 조사해 시간과 비용만 늘어난다.
+       테스트와 구현을 같은 주체가 쓰는 위험은 독립 리뷰가 막는다.
+     - 판단 기준: 변경 파일이 PPT를 만들거나 고치는 모듈(`missa_to_ppt.py`·`missa_content_updaters.py`·
+       `missa_reading_layout.py`·`missa_ooxml_utils.py`·`missa_youth_hymn_pdf.py`·`ppt_com_verify.py` 등)에 하나라도
+       닿으면 기존 경량 경로(specialist + ooxml-code-reviewer)를 쓴다. 애매하면 기존 경량 경로
 2. 구조적 확장으로 판단되면: 참조 PPT 파일 경로를 확보한다. 사용자가 아직 제공하지 않았다면
    `AskUserQuestion`으로 요청한다(추측으로 진행하지 않는다 — 이 프로젝트는 "참조 PPT의 실제
    구조를 실측 확인"하는 것이 핵심 원칙이다)
@@ -277,6 +289,14 @@ TaskUpdate로 반영). 모든 항목이 green이 되면 ooxml-code-reviewer에�
 5. 리더가 boundary-verification 절차 직접 수행(또는 qa 1회 서브 호출) — 경량 경로는 code-review 게이트 없음
 6. Phase 7: 문서 동기화(영향 있는 경우만)
 7. 사용자에게 보고
+
+### 정상 흐름 (리더 직접 경로)
+1. 사용자: "JSON 만들 때 복음 끝 `<또는, …>` 안내문 떼어 내줘"
+2. Phase 1: `missa_to_json.py`만 바뀌는 국소 수정 → 리더 직접 경로. 질문 선행 후 IMPLEMENTATION_PLAN 승인
+3. 리더가 HTML 조각 기반 프로그레션 테스트를 먼저 쓰고 red 확인 → 구현 → green
+4. 범용 리뷰 서브에이전트(opus)에 diff + PLAN만 넘겨 독립 리뷰
+5. 실데이터 확인(기존 JSON과 비교, 해당 날짜 PPT 재생성) → 선택 회귀 → 전체 pytest 1회 → 승격
+6. Phase 7: 문서 동기화(SPEC 한 줄 등) → 보고
 
 ### 에러 흐름
 1. Phase 5에서 reviewer가 "specialist의 새 함수가 run 개수를 2개로 가정해 CLAUDE.md 함정을
