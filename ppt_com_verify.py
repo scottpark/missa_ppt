@@ -66,6 +66,21 @@ _com_initialized = False
 # is_available()의 메모이즈된 결과. None이면 아직 판정하지 않음.
 _available_cache = None
 
+# 손상 검사 왕복(powerpoint_roundtrip)의 helper 스레드들. helper가 COM 참조를 쥔 채 프로세스가 끝나면 우리가 띄운
+# PowerPoint가 Quit 뒤에도 남는다(실측) — shutdown()이 이들을 기다린 뒤 정리한다.
+_inflight_threads = []
+_ROUNDTRIP_JOIN_LIMIT_S = 30.0
+
+# 손상 검사 사본이 들어가는 임시 폴더 접두사. _discard_app()이 이 경로의 문서를 사용자 문서로 세지 않는다.
+INTEGRITY_TEMP_PREFIX = 'missa_integrity_'
+
+_MK_E_UNAVAILABLE = -2147221021
+# 인스턴스 상태 오류(부호 있는 32비트): RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER, RPC_E_DISCONNECTED,
+# RPC_S_SERVER_UNAVAILABLE, RPC_S_CALL_FAILED.
+_TRANSIENT_COM_HRESULTS = {-2147418111, -2147417846, -2147417848, -2147023174, -2147023170}
+_ROUNDTRIP_RETRY_DELAY_S = 0.5
+_roundtrip_atexit_registered = [False]
+
 
 class ComShapeNotFound(Exception):
     """COM 자체는 정상인데 probe 슬라이드에서 요청한 텍스트의 도형이 없을 때. ComVerificationUnavailable이
@@ -78,6 +93,18 @@ class ComVerificationUnavailable(Exception):
     호출자는 이 예외 하나만 잡으면 된다 — 원인이 ImportError든 com_error든
     다른 무엇이든 여기로 통일해서 올라온다.
     """
+
+
+class ComRoundtripUnavailable(Exception):
+    """손상 검사 왕복에서 PowerPoint에 붙지 못함(pywin32 없음, Dispatch 실패). 손상이 아니라 '검사 못 함'이다."""
+
+
+class ComRoundtripFailed(Exception):
+    """PowerPoint가 결과 PPT를 열거나 다시 저장하지 못함 — 손상 판정 근거."""
+
+
+class ComRoundtripTimeout(Exception):
+    """제한 시간 안에 왕복이 끝나지 않음 — 손상이 아니다(SPEC §2.1(나))."""
 
 
 def _ensure_app():
@@ -213,8 +240,8 @@ def _discard_app():
         # PowerPoint이거나, Count 조회가 실패해 확실하지 않으면 Quit하지 않는다(2026-11-18).
         if _we_launched_app:
             try:
-                # 우리가 만들었지만 닫히지 않은 프레젠테이션(keepalive/probe)은 사용자 문서가 아니다.
-                others = int(_app.Presentations.Count) - _unclosed_ours
+                # 우리가 만들었지만 닫히지 않은 프레젠테이션(keepalive/probe/손상 검사 사본)은 사용자 문서가 아니다.
+                others = _count_non_integrity_docs(_app) - _unclosed_ours
             except Exception:
                 others = None
             if others is not None and others <= 0:
@@ -349,6 +376,7 @@ def shutdown() -> None:
     """
     global _com_initialized, _available_cache
 
+    _join_inflight_roundtrips(_ROUNDTRIP_JOIN_LIMIT_S)
     _discard_app()
 
     if _com_initialized:
@@ -361,3 +389,193 @@ def shutdown() -> None:
     _com_initialized = False
 
     _available_cache = None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 결과 PPT 손상 검사용 왕복(ARCHITECTURE §1.11 단계 2). 생성 단계의 모듈 전역 _app과 별개로 helper 스레드에서
+# 자기 CoInitialize로 붙는다 — 시간 제한을 걸려면 호출 스레드가 join(timeout)으로 기다려야 하기 때문이다.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _count_non_integrity_docs(app) -> int:
+    n = 0
+    for i in range(1, int(app.Presentations.Count) + 1):
+        try:
+            name = str(app.Presentations(i).FullName)
+        except Exception:
+            name = ''
+        if INTEGRITY_TEMP_PREFIX not in name:
+            n += 1
+    return n
+
+
+def _join_inflight_roundtrips(limit_s: float) -> None:
+    import time
+    deadline = time.monotonic() + limit_s
+    for th in list(_inflight_threads):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            th.join(remaining)
+        except Exception:
+            pass
+    _inflight_threads[:] = [t for t in _inflight_threads if t.is_alive()]
+
+
+def roundtrip_supported() -> bool:
+    """pywin32가 있고 PowerPoint가 COM 서버로 등록돼 있는지. PowerPoint를 띄우지 않는다."""
+    import importlib.util
+    try:
+        if importlib.util.find_spec('win32com') is None:
+            return False
+        import winreg
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, 'PowerPoint.Application'))
+        return True
+    except Exception:
+        return False
+
+
+def _is_transient_com_error(exc) -> bool:
+    """파일이 아니라 PowerPoint 인스턴스 상태 때문에 난 COM 오류인가. Office는 자기 오류를 DISP_E_EXCEPTION에 싸서
+    excepinfo의 scode로 주므로 둘 다 본다."""
+    codes = {getattr(exc, 'hresult', None)}
+    info = getattr(exc, 'excepinfo', None)
+    if info and len(info) > 5:
+        codes.add(info[5])
+    if codes & _TRANSIENT_COM_HRESULTS:
+        return True
+    return 'frame window' in str(exc).lower()
+
+
+def _roundtrip_in_thread(src: str, work: str, on_result=None) -> bytes:
+    import os
+    import shutil
+    import time
+    try:
+        import pythoncom
+        import win32com.client
+    except Exception as exc:
+        raise ComRoundtripUnavailable(f'pywin32 없음: {exc}')
+
+    pythoncom.CoInitialize()
+    try:
+        inp = os.path.join(work, 'in.pptx')
+        out = os.path.join(work, 'ppt.pptx')
+        # OneDrive 폴더 안 파일은 PowerPoint가 클라우드 문서로 열어 Close가 수 초~18초 걸리고 그동안 파일이 잠긴다(실측).
+        try:
+            shutil.copy2(src, inp)
+        except OSError as exc:
+            raise ComRoundtripUnavailable(f'검사 사본을 만들지 못함: {exc}')
+        app = keep = pres = None
+        launched = False
+        try:
+            try:
+                app = win32com.client.GetActiveObject('PowerPoint.Application')
+            except Exception as exc:
+                launched = getattr(exc, 'hresult', None) == _MK_E_UNAVAILABLE
+                try:
+                    app = win32com.client.Dispatch('PowerPoint.Application')
+                except Exception as exc2:
+                    raise ComRoundtripUnavailable(f'PowerPoint를 실행하지 못함: {exc2}')
+                if launched:
+                    app.Visible = True
+            # 열린 프레젠테이션이 0개면 프레임 창이 없어 Open이 실패한다 — 그 실패를 손상으로 오판하지 않게 빈 문서를 둔다.
+            if int(app.Presentations.Count) == 0:
+                keep = app.Presentations.Add(WithWindow=False)
+            for attempt in (1, 2):
+                try:
+                    # DisplayAlerts는 바꾸지 않는다: 사용자 인스턴스일 수 있고, 바꾸지 않아도 모달로 멈춘 적이 없다(실측).
+                    pres = app.Presentations.Open(inp, ReadOnly=True, Untitled=False, WithWindow=False)
+                    pres.SaveCopyAs(out)
+                    break
+                except Exception as exc:
+                    # 호출 거절·연결 끊김·프레임 창 없음은 인스턴스 상태 문제다(사용자 PowerPoint가 모달 상태 등). pywin32에는
+                    # 메시지 필터가 없어 바로 예외가 되므로 한 번 다시 해 보고, 그래도 안 되면 손상이 아니라 '검사 못 함'이다.
+                    if not _is_transient_com_error(exc):
+                        raise ComRoundtripFailed(str(exc))
+                    if attempt == 2:
+                        raise ComRoundtripUnavailable(f'PowerPoint가 호출을 받지 못함: {exc}')
+                    time.sleep(_ROUNDTRIP_RETRY_DELAY_S)
+                finally:
+                    if pres is not None:
+                        try:
+                            pres.Close()
+                        except Exception:
+                            pass
+                        pres = None
+            with open(out, 'rb') as f:
+                data = f.read()
+            # 판정에 필요한 것은 여기까지다. 아래 정리(Quit·CoUninitialize)는 수 초 걸릴 수 있어 호출 스레드를 기다리게 하지 않는다.
+            if on_result is not None:
+                on_result(data)
+            return data
+        finally:
+            if keep is not None:
+                try:
+                    keep.Close()
+                except Exception:
+                    pass
+            # 문서 프록시는 Quit 전에 놓는다 — Quit 뒤 해제하면 끊긴 서버(RPC_E_DISCONNECTED)에 Release가 간다.
+            pres = keep = None
+            # 규칙 29: helper가 띄웠다고 확실하고 남은 문서가 0개일 때만 Quit.
+            if launched and app is not None:
+                try:
+                    if _count_non_integrity_docs(app) == 0:
+                        app.Quit()
+                except Exception:
+                    pass
+            app = None
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def powerpoint_roundtrip(src_path: str, timeout_s: float) -> bytes:
+    """결과 PPT를 PowerPoint로 열어 다시 저장(SaveCopyAs)한 사본의 내용을 돌려준다. 원본은 건드리지 않는다.
+
+    PowerPoint가 열거나 저장하지 못하면 ComRoundtripFailed, timeout_s 안에 끝나지 않으면 ComRoundtripTimeout(helper는
+    계속 돌다가 스스로 정리하고, shutdown()이 기다린다), PowerPoint에 붙지 못하면 ComRoundtripUnavailable."""
+    import atexit
+    import shutil
+    import tempfile
+    import threading
+
+    if not _roundtrip_atexit_registered[0]:
+        atexit.register(shutdown)
+        _roundtrip_atexit_registered[0] = True
+
+    work = tempfile.mkdtemp(prefix=INTEGRITY_TEMP_PREFIX)
+    box = {}
+    ready = threading.Event()
+
+    def _deliver(data):
+        box['data'] = data
+        ready.set()
+
+    def _helper():
+        try:
+            _roundtrip_in_thread(src_path, work, on_result=_deliver)
+        except BaseException as exc:
+            # 예외 객체를 그대로 넘기면 traceback의 프레임이 COM 참조를 붙든다 — 종류와 문구만 넘긴다.
+            if 'data' not in box:
+                box['error'] = (type(exc), str(exc))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            ready.set()
+
+    import time
+    deadline = time.monotonic() + timeout_s
+    # 앞선 검사의 helper가 아직 Quit 중이면 그 인스턴스에 붙어 버릴 수 있다 — 같은 시간 예산 안에서 끝나기를 기다린다.
+    for prev in [t for t in _inflight_threads if t.is_alive()]:
+        prev.join(max(0.0, deadline - time.monotonic()))
+    th = threading.Thread(target=_helper, name='missa-integrity-roundtrip', daemon=True)
+    _inflight_threads[:] = [t for t in _inflight_threads if t.is_alive()] + [th]
+    th.start()
+    if not ready.wait(max(0.0, deadline - time.monotonic())):
+        raise ComRoundtripTimeout(f'{timeout_s:.1f}초 초과')
+    if 'error' in box:
+        etype, msg = box['error']
+        if etype in (ComRoundtripUnavailable, ComRoundtripFailed):
+            raise etype(msg)
+        # Open/SaveCopyAs 밖의 실패(COM 인스턴스 이상 등)는 파일 손상 근거가 아니다 — 손상으로 오판하지 않는다.
+        raise ComRoundtripUnavailable(f'{etype.__name__}: {msg}')
+    return box['data']

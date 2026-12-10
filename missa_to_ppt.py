@@ -51,17 +51,21 @@ from missa_ooxml_utils import HYMN_TYPES, _slide_text, delete_slide
 import missa_youth_gospel
 from missa_gui import (
     OUTPUT_ROOT, _last_output_path, _last_date_str, _last_output_key, _last_output_mass, _preloaded_inputs,
+    _last_integrity, _pending_output_path,
     output_folder_key, get_onedrive_hymn_folder, is_sunday_mass, is_christmas_date, _ask_numbers_popup,
     _ask_liturgy_popup,
     _ask_date_popup, _ask_input_files_popup, _ask_combined_input_popup,
     _ask_youth_hymn_popup, _report_progress, _run_with_progress_window, _show_result_window,
-    ensure_ppt_roots,
+    ensure_ppt_roots, _begin_run_log, _end_run, RUN_CANCELLED,
 )
 from missa_reading_layout import (
     parse_into_verse_units,
     replace_reading_slides, _align_ending_slides_to_제2독서, _reposition_merged_ending_shapes,
 )
-from missa_sections import find_sections, validate_pptx_structure, validate, strip_ppt2007_incompatible
+from missa_sections import (
+    find_sections, validate_pptx_structure, validate, strip_ppt2007_incompatible,
+    check_pptx_integrity, integrity_error_message, integrity_warning_lines, integrity_log_lines,
+)
 from missa_content_updaters import (
     update_title_slide, update_입당송, update_reading_title_slide, update_복음_title_slide,
     update_화답송, update_복음환호송, update_영성체송, replace_시작기도문, replace_미사후기도,
@@ -701,6 +705,10 @@ def _main_should_use_preloaded_or_fallback() -> bool:
 
 def main():
 
+    _last_integrity[0] = None
+    _pending_output_path[0] = None
+    _last_output_path[0] = None
+
     if _main_should_use_preloaded_or_fallback():
 
         if _preloaded_inputs[0] is not None:
@@ -1276,7 +1284,7 @@ def main():
 
     print(f'\n[7] 저장: {output_path}')
 
-
+    _pending_output_path[0] = output_path
     prs.save(str(output_path))
 
 
@@ -1313,11 +1321,20 @@ def main():
 
     validate(prs2, json_data)
 
-
-
-    _last_output_path[0] = output_path
+    # 8.5. PowerPoint 손상 검사 — python-pptx는 정상으로 읽는데 PowerPoint만 슬라이드를 버리는 손상(11/23·12/01)을 잡는다.
+    # 손상이어도 결과 PPT는 지우지 않는다(운영자가 직접 고칠 수 있게). 판정은 호출부(GUI 결과창·CLI exit 코드)가 쓴다.
+    _report_progress(99, '손상 검사 중...')
+    print('\n[8.5] 손상 검사...')
+    integrity = check_pptx_integrity(str(output_path))
+    _last_integrity[0] = integrity
+    for line in integrity_log_lines(integrity):
+        print(line)
 
     print(f'\n완료! → {output_path}')
+
+    # 완료 표시는 마지막 print 뒤에 한다: print는 취소 지점이라, 먼저 표시하면 그 print에서 걸린 취소가 결과 PPT를
+    # '완료된 파일'로 보고 남긴다(_remove_partial_output).
+    _last_output_path[0] = output_path
 
 
 
@@ -1420,19 +1437,49 @@ def _run_gui_mode(mass_type_kr: str) -> None:
 
     }
 
-    _out_text, _err_text = _run_with_progress_window(main)
+    # 날짜가 확정된 이 시점부터는 어떻게 끝나도 로그 파일이 남아야 한다(SPEC §2.2) — 진행 창보다 먼저 연다.
+    _run_log = _begin_run_log(_date_str, output_folder_key(_date_str, _mass_type, _liturgy))
+    _last_integrity[0] = None
+    _out_text, _err_text = _run_with_progress_window(main, run_log=_run_log)
+    _integrity = _last_integrity[0]
+
+    if _err_text is RUN_CANCELLED:
+
+        # 사용자가 중단했으면 결과창 없이 끝낸다(SPEC §2.2).
+        _end_run(_run_log, '[종료] 사용자 중단', _mass_type, cancelled=True)
+        return
 
     if _err_text:
 
-        # 팝업에는 구체적 에러 메시지(_err_text)만 보여준다. 전체 진행 로그(_out_text)는
+        # 팝업에는 구체적 에러 메시지(_err_text)만 보여준다. 전체 진행 로그와 트레이스백은 실행 로그 파일에 있다.
+        _title, _text, _is_error = '오류 발생', _err_text, True
+        _ending = f'[종료] 오류: {(_err_text.strip().splitlines() or [""])[0]}'
 
-        # log_text로 넘겨 로그 파일에만 남긴다.
+    elif _integrity is not None and _integrity.status == 'corrupt':
 
-        _show_result_window('오류 발생', _err_text, is_error=True, log_text=_out_text)
+        _msg = integrity_error_message(_integrity)
+        _title, _is_error = '오류 발생', True
+        _text = '\n'.join([_msg] + integrity_warning_lines(_integrity))
+        _ending = f'[종료] 오류: 결과 PPT 손상({_msg})'
 
     else:
 
-        _show_result_window('완료', _out_text or '')
+        _title, _text, _is_error, _ending = '완료', _out_text or '', False, '[종료] 완료'
+
+    _archive_warning = _end_run(_run_log, _ending, _mass_type)
+    if _run_log is None:
+        _archive_warning = '[경고] 실행 로그 파일을 만들지 못했습니다(output 폴더 쓰기 실패) — 실행 기록도 보관하지 않았습니다'
+    if _archive_warning:
+        _text = f'{_text.rstrip()}\n{_archive_warning}'
+    _show_result_window(_title, _text, is_error=_is_error)
+
+
+def _exit_if_integrity_corrupt() -> None:
+    """CLI: 결과 PPT가 손상이면 exit 1(결과 파일은 남긴다). 시간 초과·건너뜀·경고만이면 정상 종료."""
+    res = _last_integrity[0]
+    if res is not None and res.status == 'corrupt':
+        print(f'오류: {integrity_error_message(res)}', file=sys.stderr)
+        sys.exit(1)
 
 
 def _dispatch_cli_or_gui() -> None:
@@ -1461,6 +1508,7 @@ def _dispatch_cli_or_gui() -> None:
         # CLI 모드: date가 주어지면 바로 실행 (Python 또는 EXE 모두)
 
         main()
+        _exit_if_integrity_corrupt()
 
     else:
 

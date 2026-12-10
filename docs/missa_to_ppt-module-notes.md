@@ -26,6 +26,13 @@ CLI 인자 파싱(`parse_args`)·파일 탐색(`find_files`)·JSON 로드(`get_j
 `is_christmas`를 추가하고 `copy_hymn_scores`만 확장한다(상세 `ARCHITECTURE.md` §2.6, 명세 `SPECS/SPEC_성탄대축일.md`).
 필수 악보 검증은 `_missing_score_labels`(2차봉헌 불요 시 제외). `missa_to_json.fetch_html(date, liturgy)`가 목록 `a.missaList`에서 전례 상세 URL을 찾는다.
 
+**실행 기록·손상 검사(2026-12-10, `SPECS/SPEC_실행기록_손상검사.md`, ARCHITECTURE §1.11)**:
+- `main()`: 시작할 때 `_last_integrity`·`_pending_output_path`·`_last_output_path`를 비운다. `prs.save()` 직전에 `_pending_output_path`를 남기고,
+  검증 뒤 `[8.5] 손상 검사`(`check_pptx_integrity` → `_last_integrity`, `integrity_log_lines`)를 한다. `_last_output_path`는 마지막 print 뒤에 설정한다(취소 지점 회피).
+- CLI: `_dispatch_cli_or_gui`가 `main()` 뒤 `_exit_if_integrity_corrupt()`로 손상이면 exit 1.
+- `_run_gui_mode`: `_begin_run_log` → `_run_with_progress_window(main, run_log=)` → 취소(`RUN_CANCELLED`)/오류/손상/완료 분기 → `_end_run`(종료 줄·
+  미완성 삭제·보관) → 결과창. 로그가 없거나 보관이 실패하면 결과창에 경고 한 줄을 붙인다.
+
 ## `missa_ooxml_utils.py` — OOXML 저수준 프리미티브
 
 슬라이드/도형 복사·rId 매핑·배경 상속·텍스트런 조작. 프로젝트 내부 의존성이 없는 leaf
@@ -50,6 +57,14 @@ Graph 미러링(`_mirror_onedrive_folder`/`_resolve_onedrive_folder`)과 그 K1/
 폴더·행별 기억(`browse_initial_dir`/`remember_browse_dir`), 결과 복사(`result_copy_dir` 등)가 한 절에 모여 있다. 상세는
 `ARCHITECTURE.md` §3.3~3.5, 명세는 `SPECS/SPEC_OneDrive_폴더구조_개편.md`. 과거 설계 메모(2026-09-27 K/L 그룹)는 git 이력에 있다.
 
+**2026-12-10 (실행 기록·진행 창 중단, ARCHITECTURE §1.11)**:
+- 실행 로그: `RunLog`(처리 시작 때 파일 생성, write마다 flush, `finish`/`append_line`, ts 보유), `_TeeStream`(진행 창 stdout/stderr → 버퍼+파일),
+  `_begin_run_log`/`_end_run`. `_show_result_window`는 더 이상 로그 파일을 쓰지 않는다(`log_text` 인자 제거).
+- 중단: `UserCancelled(BaseException)`, `RUN_CANCELLED`, `_arm_cancel`/`request_cancel`/`_check_cancel`(worker 스레드에서 한 번만),
+  `_remove_partial_output`. 진행 창 X → askyesno.
+- OneDrive 보관: `archive_folder_name`/`_read_onedrive_accounts`(winreg)/`pick_onedrive_id`(순수)/`onedrive_account_id`/`_computer_name`/`archive_run_folder`.
+- 상태 변수: `_last_integrity`, `_pending_output_path`.
+
 ## `missa_reading_layout.py` — 독서·복음 레이아웃 엔진
 
 절 파싱(`parse_into_verse_units`)부터, PowerPoint COM 줄 실측으로 슬라이드마다 정확히
@@ -60,6 +75,12 @@ Graph 미러링(`_mirror_onedrive_folder`/`_resolve_onedrive_folder`)과 그 K1/
 
 `find_sections`(섹션 탐색), `validate`/`validate_pptx_structure`/
 `strip_ppt2007_incompatible`(검증).
+
+**PowerPoint 손상 검사(2026-12-10)**: `check_pptx_integrity(path, timeout_s=10, roundtrip=None, com_status=None) -> IntegrityResult`는
+정적 순서 검사(경고만) → PowerPoint 왕복(`ppt_com_verify.powerpoint_roundtrip`) → 슬라이드 서명 비교 순서로 돈다. 보조 함수는
+`slide_xml_parts`(sldIdLst 순서), `static_order_violations`, `slide_signature(s)`/`diff_signatures`, `PptxMalformed`, 문구 함수
+`integrity_error_message`/`integrity_warning_lines`/`integrity_log_lines`다. COM 가능 여부(`_integrity_com_status`)는 `missa_gui._com_verification_enabled`를
+지연 import한다(sections → gui, 순환 없음).
 
 ## `missa_content_updaters.py` — 섹션별 콘텐츠 갱신
 
@@ -134,6 +155,11 @@ Tesseract OCR 1회 생성 — 재생성 툴 `tools/build_나주노_copyright_cac
 Pillow 추정 줄 수를 실제 PowerPoint COM 자동화로 검증. `Application.Visible=True`는
 변경 금지 제약(버전 호환성) — 프레임 창이 visible해지지만 포커스는 가져가지 않는다(실측
 확인, 상세: `docs/ooxml-pitfalls-log.md` "PowerPoint Application.Visible=True" 절).
+
+**손상 검사 왕복(2026-12-10)**: `powerpoint_roundtrip(src, timeout_s) -> bytes`. helper 스레드(`_roundtrip_in_thread`)가 %TEMP% 사본을
+Open→SaveCopyAs하고 사본 bytes를 즉시 넘긴다. 정리는 백그라운드에서 한다. `roundtrip_supported()`(PowerPoint를 띄우지 않는 사전 확인),
+예외 `ComRoundtripUnavailable`/`Failed`/`Timeout`, 일시 COM 오류 판정 `_is_transient_com_error`(1회 재시도)를 둔다.
+`shutdown()`은 `_inflight_threads`를 최대 30초 기다린다. `_discard_app()`은 `INTEGRITY_TEMP_PREFIX` 문서를 사용자 문서로 세지 않는다.
 
 ## 저장소 구조 (2026-10-01 정리)
 

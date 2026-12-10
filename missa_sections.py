@@ -930,3 +930,250 @@ def strip_ppt2007_incompatible(pptx_path: str) -> None:
 
 
 
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 결과 PPT 손상 검사(SPEC_실행기록_손상검사 §2.1, ARCHITECTURE §1.11)
+# 1) 정적 구조 검사 → 2) PowerPoint 왕복(SaveCopyAs) → 3) 원본·사본 슬라이드 서명 비교.
+# ─────────────────────────────────────────────────────────────────────────────
+
+import posixpath as _posixpath
+import time as _time
+import zipfile as _zipfile
+from dataclasses import dataclass, field
+
+from lxml import etree as _etree
+
+_NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+_NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+_NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+
+# CT_TextCharacterProperties 자식 순서(ECMA-376). 템플릿에 실제로 나오는 요소만 고르지 않고 스키마 그대로 둔다 —
+# 새 템플릿이 다른 요소를 쓰기 시작해도 같은 규칙으로 잡히게.
+_RPR_CHILD_ORDER = ['ln', 'noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill',
+                    'effectLst', 'effectDag', 'highlight', 'uLnTx', 'uLn', 'uFillTx', 'uFill',
+                    'latin', 'ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst']
+
+_STATIC_REASON_TEXT = {
+    'p-pPr-not-first': '단락 속성(pPr)이 단락 맨 앞이 아님',
+    'p-endParaRPr-not-last': '단락 끝 속성(endParaRPr) 뒤에 다른 요소가 있음',
+    'rPr-order': '글자 속성(rPr) 자식 순서 위반',
+    'endParaRPr-order': '단락 끝 글자 속성(endParaRPr) 자식 순서 위반',
+    'defRPr-order': '기본 글자 속성(defRPr) 자식 순서 위반',
+}
+
+_SHAPE_TAGS = {f'{{{_NS_P}}}{t}' for t in ('sp', 'pic', 'graphicFrame', 'grpSp', 'cxnSp', 'contentPart')}
+_FILL_TAGS = {f'{{{_NS_A}}}{t}' for t in ('solidFill', 'gradFill', 'noFill', 'pattFill', 'blipFill', 'grpFill')}
+
+
+class PptxMalformed(Exception):
+    """zip이나 슬라이드 XML을 읽을 수 없음. slide_no는 표시 순서 번호(1부터), 특정 못 하면 None."""
+
+    def __init__(self, message: str, slide_no: int | None = None):
+        super().__init__(message)
+        self.slide_no = slide_no
+
+
+@dataclass
+class IntegrityResult:
+    status: str                                    # 'ok' | 'corrupt' | 'timeout' | 'skipped'
+    slides: list = field(default_factory=list)     # 손상 슬라이드 번호(1부터), 미특정이면 빈 목록
+    reason: str = ''
+    warnings: list = field(default_factory=list)   # [(슬라이드 번호, 사유)] — 판정에는 영향 없음
+    elapsed: float = 0.0
+
+
+def slide_xml_parts(pptx) -> list:
+    """zip 안 슬라이드 파트 이름을 표시 순서로. python-pptx는 로드할 때 파트 이름을 표시 순서로 다시 붙이므로
+    `slide.part.partname`은 zip 안 이름과 다르다 — 손상 슬라이드 번호를 맞히려면 sldIdLst와 rels를 따라간다."""
+    with _zipfile.ZipFile(pptx) as z:
+        return _slide_xml_parts(z)
+
+
+def _slide_xml_parts(z) -> list:
+    pres = _etree.fromstring(z.read('ppt/presentation.xml'))
+    rels = _etree.fromstring(z.read('ppt/_rels/presentation.xml.rels'))
+    targets = {r.get('Id'): r.get('Target') for r in rels}
+    out = []
+    lst = pres.find(f'{{{_NS_P}}}sldIdLst')
+    for sid in (lst if lst is not None else []):
+        t = targets[sid.get(f'{{{_NS_R}}}id')]
+        out.append(t.lstrip('/') if t.startswith('/') else _posixpath.normpath(_posixpath.join('ppt', t)))
+    return out
+
+
+def _load_slide_roots(pptx) -> list:
+    """표시 순서의 슬라이드 XML 루트 목록. 읽지 못하면 PptxMalformed."""
+    try:
+        z = _zipfile.ZipFile(pptx)
+    except Exception as exc:
+        raise PptxMalformed(f'zip을 열 수 없음: {exc}') from exc
+    with z:
+        try:
+            parts = _slide_xml_parts(z)
+        except Exception as exc:
+            raise PptxMalformed(f'슬라이드 목록을 읽을 수 없음: {exc}') from exc
+        roots = []
+        for i, part in enumerate(parts, 1):
+            try:
+                roots.append(_etree.fromstring(z.read(part)))
+            except Exception as exc:
+                raise PptxMalformed(f'슬라이드 XML을 읽을 수 없음({part}): {exc}', i) from exc
+        return roots
+
+
+def _in_schema_order(names) -> bool:
+    ranks = [_RPR_CHILD_ORDER.index(n) for n in names if n in _RPR_CHILD_ORDER]
+    return all(a <= b for a, b in zip(ranks, ranks[1:]))
+
+
+def _slide_order_violations(root) -> list:
+    errs = set()
+    for p in root.iter(f'{{{_NS_A}}}p'):
+        kids = [_etree.QName(c).localname for c in p if isinstance(c.tag, str)]
+        if 'pPr' in kids and kids.index('pPr') != 0:
+            errs.add('p-pPr-not-first')
+        if 'endParaRPr' in kids and kids.index('endParaRPr') != len(kids) - 1:
+            errs.add('p-endParaRPr-not-last')
+    for tag in ('rPr', 'endParaRPr', 'defRPr'):
+        for e in root.iter(f'{{{_NS_A}}}{tag}'):
+            if not _in_schema_order([_etree.QName(c).localname for c in e if isinstance(c.tag, str)]):
+                errs.add(f'{tag}-order')
+    return sorted(errs)
+
+
+def static_order_violations(pptx) -> dict:
+    """{슬라이드 번호: [위반 코드]} — 규칙 2(`<a:p>` 자식 순서)·규칙 30(rPr류 자식 순서). XML을 읽지 못하면 PptxMalformed."""
+    return _violations_of(_load_slide_roots(pptx))
+
+
+def _violations_of(roots) -> dict:
+    out = {}
+    for i, root in enumerate(roots, 1):
+        errs = _slide_order_violations(root)
+        if errs:
+            out[i] = errs
+    return out
+
+
+def slide_signature(root) -> dict:
+    """PowerPoint 왕복 전후를 비교할 슬라이드 서명. run 개수는 넣지 않는다 — PowerPoint가 같은 서식의 인접 run을
+    합쳐 정상 파일에서도 달라진다(실측). 글자마다 명시 fill 종류를 적어, PowerPoint가 순서가 틀린 fill을 버린 경우
+    (손상 A: 검은 배경에 검은 글자)를 잡는다."""
+    tree = root.find(f'{{{_NS_P}}}cSld/{{{_NS_P}}}spTree')
+    n_shapes = sum(1 for c in tree if c.tag in _SHAPE_TAGS) if tree is not None else 0
+    text = re.sub(r'\s+', '', ''.join(t.text or '' for t in root.iter(f'{{{_NS_A}}}t')))
+    fills = []
+    for r in root.iter(f'{{{_NS_A}}}r', f'{{{_NS_A}}}fld'):
+        rpr = r.find(f'{{{_NS_A}}}rPr')
+        t = r.find(f'{{{_NS_A}}}t')
+        kind = '-'
+        if rpr is not None:
+            kind = next((_etree.QName(c).localname[:1] for c in rpr if c.tag in _FILL_TAGS), '-')
+        fills.extend(kind for ch in ((t.text or '') if t is not None else '') if not ch.isspace())
+    return {'shapes': n_shapes, 'text': text, 'fills': ''.join(fills)}
+
+
+def slide_signatures(pptx) -> list:
+    return [slide_signature(r) for r in _load_slide_roots(pptx)]
+
+
+def diff_signatures(src: list, dst: list):
+    """서명이 다른 슬라이드 번호 목록. 슬라이드 수가 다르면 어느 슬라이드인지 말할 수 없으므로 None."""
+    if len(src) != len(dst):
+        return None
+    return [i for i, (a, b) in enumerate(zip(src, dst), 1) if a != b]
+
+
+def _integrity_com_status():
+    """(쓸 수 있는가, 못 쓰면 사유). PowerPoint를 띄우지 않고 판단한다 — 실제로 붙을 수 있는지는 왕복이 최종 판정한다."""
+    from missa_gui import _com_verification_enabled
+    if not _com_verification_enabled():
+        return False, '설정에서 COM 검증 꺼짐'
+    import ppt_com_verify
+    if not ppt_com_verify.roundtrip_supported():
+        return False, 'PowerPoint COM 사용 불가'
+    return True, ''
+
+
+def check_pptx_integrity(path, timeout_s: float = 10.0, roundtrip=None, com_status=None) -> IntegrityResult:
+    """결과 PPT를 PowerPoint가 손상 없이 읽는지 판정한다(SPEC §2.1).
+
+    COM을 못 쓰면 정적 검사도 하지 않고 `skipped`(2026-12-10 사용자 결정). 정적 순서 위반은 `warnings`에만 넣고
+    판정은 PowerPoint 왕복 + 서명 비교로 한다. 단, XML을 읽을 수 없는 파일은 PowerPoint에 넘기지 않고 바로
+    `corrupt`다 — 깨진 파일 Open은 17초 걸리고, 사용자 PowerPoint 인스턴스에 넘긴 직후 그 인스턴스가 사라진 사고가 있었다.
+
+    roundtrip(src, timeout_s) -> bytes 는 PowerPoint가 다시 저장한 사본의 내용이다(테스트 주입 seam).
+    """
+    t0 = _time.perf_counter()
+
+    def _done(status, slides=(), reason='', warnings=()):
+        return IntegrityResult(status, list(slides), reason, list(warnings), round(_time.perf_counter() - t0, 2))
+
+    ok, why = (com_status or _integrity_com_status)()
+    if not ok:
+        return _done('skipped', reason=why)
+
+    import ppt_com_verify as _com
+    roundtrip = roundtrip or _com.powerpoint_roundtrip
+
+    try:
+        src_roots = _load_slide_roots(str(path))
+    except PptxMalformed as exc:
+        return _done('corrupt', [exc.slide_no] if exc.slide_no else [], str(exc))
+    warnings = [(n, ', '.join(_STATIC_REASON_TEXT.get(c, c) for c in codes))
+                for n, codes in _violations_of(src_roots).items()]
+    src_sigs = [slide_signature(r) for r in src_roots]
+
+    def _corrupt_unlocated(reason):
+        # 서명 비교로 위치를 못 찾으면 '미특정'이다(SPEC §2.1). 순서 위반은 손상이 아니라 경고라서 손상 슬라이드로 올리지
+        # 않는다 — 위치 단서는 warnings 줄로 결과창·로그에 함께 나간다.
+        return _done('corrupt', reason=reason, warnings=warnings)
+
+    remaining = max(0.5, timeout_s - (_time.perf_counter() - t0))
+    try:
+        data = roundtrip(str(path), remaining)
+    except _com.ComRoundtripUnavailable as exc:
+        return _done('skipped', reason=f'검사하지 못함: {exc}')
+    except _com.ComRoundtripTimeout:
+        return _done('timeout', reason=f'{timeout_s:g}초 안에 끝나지 않음', warnings=warnings)
+    except _com.ComRoundtripFailed as exc:
+        return _corrupt_unlocated(f'PowerPoint가 열거나 저장하지 못함: {exc}')
+
+    try:
+        dst_sigs = slide_signatures(io.BytesIO(data))
+    except PptxMalformed as exc:
+        return _corrupt_unlocated(f'PowerPoint 사본을 읽을 수 없음: {exc}')
+    changed = diff_signatures(src_sigs, dst_sigs)
+    if changed is None:
+        return _corrupt_unlocated(f'슬라이드 수가 달라짐({len(src_sigs)}→{len(dst_sigs)})')
+    if changed:
+        return _done('corrupt', changed, 'PowerPoint가 읽은 슬라이드 내용이 원본과 다름', warnings)
+    return _done('ok', warnings=warnings)
+
+
+def integrity_error_message(result: IntegrityResult) -> str:
+    """손상 판정의 사용자 문구(결과창 오류·로그·CLI stderr 공용)."""
+    if result.slides:
+        nums = ', '.join(str(n) for n in result.slides)
+        return f'결과 PPT의 {nums}번째 슬라이드가 손상되었습니다'
+    return '결과 PPT가 PowerPoint에서 손상으로 열립니다(슬라이드 미특정)'
+
+
+def integrity_warning_lines(result: IntegrityResult) -> list:
+    return [f'구조 위반 경고: 슬라이드 {n}번({why})' for n, why in result.warnings]
+
+
+def integrity_log_lines(result: IntegrityResult) -> list:
+    """main() 진행 로그에 남기는 줄(상태 한 줄 + 구조 위반 경고 줄)."""
+    if result.status == 'ok':
+        lines = [f'  손상 검사 통과 ({result.elapsed:.1f}초)']
+    elif result.status == 'corrupt':
+        lines = [f'  [오류] {integrity_error_message(result)}']
+        if result.reason:
+            lines.append(f'    사유: {result.reason}')
+    elif result.status == 'timeout':
+        lines = ['  손상 검사 미완료(시간 초과)']
+    else:
+        lines = [f'  손상 검사 건너뜀({result.reason})']
+    return lines + [f'  [경고] {w}' for w in integrity_warning_lines(result)]

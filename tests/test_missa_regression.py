@@ -60,6 +60,27 @@ MASS_CASES = [
     },
 ]
 
+
+# 맨 처음 실행되는 테스트(SPEC_실행기록_손상검사 §2.1 (가)). 모듈 스코프 파라미터 픽스처를 쓰면 pytest가 실행 순서를
+# 다시 묶으므로 함수 단위 parametrize로 두고, 생성은 _gen 캐시를 다른 테스트와 공유한다.
+@pytest.mark.parametrize("case", MASS_CASES, ids=[c["id"] for c in MASS_CASES])
+def test_00_powerpoint_integrity(case):
+    """결과 PPT를 PowerPoint가 손상 없이 읽는가. `corrupt`만 실패, 구조 위반 경고는 pytest 경고로 남긴다."""
+    import warnings
+    import ppt_com_verify
+    if not ppt_com_verify.roundtrip_supported():
+        pytest.skip("미검증(환경 제약): PowerPoint COM 없음")
+    path, _ = _gen.generate_case(case["date"], case["hymns"])
+    res = sec.check_pptx_integrity(str(path))
+    if res.status == "skipped":
+        pytest.skip(f"미검증(환경 제약): {res.reason}")
+    for line in sec.integrity_warning_lines(res):
+        warnings.warn(f"{case['id']}({case['date']}) {line}")
+    if res.status == "timeout":
+        warnings.warn(f"{case['id']}({case['date']}) 손상 검사 미완료(시간 초과)")
+    assert res.status != "corrupt", (
+        f"{case['id']}({case['date']}): {sec.integrity_error_message(res)} — {res.reason}")
+
 READING_SECTIONS = [
     ("제1독서_start", "제1독서_end"),
     ("제2독서_start", "제2독서_end"),
@@ -1675,6 +1696,12 @@ def _y2m_stub_all_mass_calls(monkeypatch, calls):
         return []
     monkeypatch.setattr(mtp, 'validate_pptx_structure', _validate_pptx_structure)
 
+    # 손상 검사(main 8.5, 2026-12-10)는 실제 PowerPoint를 띄운다 — 배선 스파이에서는 '건너뜀' 결과로 대체한다.
+    def _check_pptx_integrity(*a, **k):
+        calls.append(('check_pptx_integrity', a, k))
+        return _gen.skipped_integrity()
+    monkeypatch.setattr(mtp, 'check_pptx_integrity', _check_pptx_integrity)
+
     def _replace_성가(*a, **k):
         calls.append(('replace_성가', a, k))
     monkeypatch.setattr(mtp, 'replace_성가', _replace_성가)
@@ -1841,6 +1868,8 @@ def test_y2m_5_youth_end_to_end_produces_valid_pptx(monkeypatch, tmp_path):
         'hymn_numbers': {}, '성가_선택': 성가_선택,
     }
     monkeypatch.setattr(_y2m_sys, 'argv', ['missa_to_ppt.py'])
+    # 손상 검사(실제 PowerPoint)는 이 테스트의 목적이 아니다(규칙 20). R1 test_00이 실제 검사를 맡는다.
+    monkeypatch.setattr(mtp, 'check_pptx_integrity', _gen.skipped_integrity)
 
     mtp.main()
 
@@ -2184,6 +2213,8 @@ def test_b_youth_preload_pipeline_saves_under_suffixed_folder(monkeypatch, tmp_p
         'hymn_numbers': {}, '성가_선택': 성가_선택,
     }
     monkeypatch.setattr(_sys, 'argv', ['missa_to_ppt.py'])
+    # 손상 검사(실제 PowerPoint)는 이 테스트의 목적이 아니다(규칙 20).
+    monkeypatch.setattr(mtp, 'check_pptx_integrity', _gen.skipped_integrity)
 
     mtp.main()
 

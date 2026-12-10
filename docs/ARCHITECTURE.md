@@ -159,7 +159,8 @@ CLAUDE.md "핵심 파일" 절의 모듈 책임 요약과 함께 본다. 함수 �
 `_dispatch_cli_or_gui`/`_run_gui_mode`/`_main_should_use_preloaded_or_fallback`/
 `_show_children_mass_not_supported_message`(§2.1),
 `resolve_mass_flags`/`merge_youth_gospel_content`/`_resolve_mass_type`/
-`_youth_content_date_str`(§3.7), `_get_youth_english_mass`(§3.8), 청년 CLI 성가 인자 파싱(`_parse_youth_hymn_cli_entry`/`_args`), `main`.
+`_youth_content_date_str`(§3.7), `_get_youth_english_mass`(§3.8), 청년 CLI 성가 인자 파싱(`_parse_youth_hymn_cli_entry`/`_args`), `main`,
+`_exit_if_integrity_corrupt`(§1.11).
 
 **`missa_ooxml_utils.py`**(leaf, 프로젝트 내부 의존성 없음): §1.5의 슬라이드 복사 유틸 전체 +
 `find_slide_with_text`/`find_shape_exact_text`/`_slide_text`/`all_slide_texts`/
@@ -170,9 +171,12 @@ content_updaters 순환 임포트 방지용) + `_safe_next_slide_partname`(pytho
 `_com_verification_enabled`/`is_sunday_mass`/`output_folder_key`/`_log_dir_for`, 팝업군
 (`_ask_date_popup`/`_ask_input_files_popup`/`_ask_combined_input_popup`/`_ask_numbers_popup`/
 `_ask_youth_hymn_popup`/`_report_progress`/`_run_with_progress_window`/`_show_result_window`),
-`_get_app_version`(§3.1), OneDrive 관련 함수 전체(§3.3·§3.4).
+`_get_app_version`(§3.1), OneDrive 관련 함수 전체(§3.3·§3.4), 실행 기록(§1.11): `RunLog`/`_TeeStream`/`_begin_run_log`/`_end_run`,
+취소 `UserCancelled`/`RUN_CANCELLED`/`_arm_cancel`/`request_cancel`/`_check_cancel`/`_remove_partial_output`, 보관 `archive_folder_name`/
+`_read_onedrive_accounts`/`pick_onedrive_id`/`onedrive_account_id`/`_computer_name`/`archive_run_folder`.
 
-**`missa_sections.py`**: §1.3·§1.7 + 청년 전용 탐지 함수(§3.2).
+**`missa_sections.py`**: §1.3·§1.7 + 청년 전용 탐지 함수(§3.2) + 손상 검사(§1.11): `check_pptx_integrity`/`IntegrityResult`/`PptxMalformed`/
+`slide_xml_parts`/`static_order_violations`/`slide_signature(s)`/`diff_signatures`/`integrity_error_message`/`integrity_warning_lines`/`integrity_log_lines`.
 
 **`missa_reading_layout.py`**: §1.4 전체(한글+영문 공유).
 
@@ -195,7 +199,8 @@ OCR 생성, 런타임은 캐시만 읽음).
 
 **`missa_updater.py`**(leaf): §3.1. `check_for_update`/`apply_update`/`get_latest_commit_sha`.
 
-**`ppt_com_verify.py`**(별도 모듈): `is_available`/`count_slide_lines`/`shutdown`.
+**`ppt_com_verify.py`**(별도 모듈): `is_available`/`count_slide_lines`/`shutdown`, 손상 검사 왕복(§1.11) `powerpoint_roundtrip`/
+`roundtrip_supported`/`ComRoundtripUnavailable`·`Failed`·`Timeout`.
 
 ## 1.10 의존성 / 빌드
 
@@ -211,6 +216,78 @@ python-pptx, lxml, Pillow, numpy(화답송 악보 사진 배열 연산), pywin32
 `run_missa_*.bat`으로 유형을 판단해 `성인미사 PPT.lnk`/`청년미사 PPT.lnk` 생성)를 호출한다. 삭제된 exe 전용
 도구(2026-10-05): `missa_to_ppt.spec`, `tools/build_shortcuts.py`, `tools/build_youth_dist_zip.py`, `run_missa.bat`.
 코드의 `sys.frozen` 분기(`_SCRIPT_DIR` 등)는 무해해서 남겨 두었다.
+
+## 1.11 실행 기록·손상 검사 (2026-12-10 구현, `SPECS/SPEC_실행기록_손상검사.md`)
+
+> 설계 근거·실측 수치: `_workspace/feature_실행기록_손상검사/01_architect_design.md`, 구현 노트 `02_specialist_impl_notes.md`.
+> 테스트: `tests/test_missa_integrity_runlog.py`(기능 단위), `tests/test_missa_regression.py::test_00_powerpoint_integrity`(회귀 맨 앞).
+
+**손상 검사 `missa_sections.check_pptx_integrity(path, timeout_s=10.0, roundtrip=None, com_status=None)`** → `IntegrityResult`
+(`status`: `ok`/`corrupt`/`timeout`/`skipped`, `slides`: 1부터 셈·미특정이면 빈 목록, `reason`, `warnings`: `[(슬라이드 번호, 사유)]`, `elapsed`).
+`roundtrip`·`com_status`는 테스트 주입 seam이다. 문구는 `integrity_error_message`·`integrity_warning_lines`·`integrity_log_lines`가 만든다.
+먼저 `_integrity_com_status()`(config `_com_verification_enabled()` + `ppt_com_verify.roundtrip_supported()`: pywin32·ProgID 등록, PowerPoint를
+띄우지 않음)가 불가이면 세 단계 모두 건너뛰고 `skipped`다(정적 검사도 돌리지 않음, 2026-12-10 사용자 결정).
+1. 정적 검사(COM 없음, `static_order_violations`): 슬라이드 XML의 스키마 순서 규칙(`<a:p>`의 pPr 첫째·endParaRPr 마지막, rPr/endParaRPr/defRPr
+   자식 순서 = ECMA-376 CT_TextCharacterProperties)을 본다. 위반은 **`warnings`에만** 넣고 판정에는 영향을 주지 않는다(사용자 결정: 경고만).
+   zip·XML 파싱 자체가 실패하면(`PptxMalformed`) PowerPoint에 넘기지 않고 `corrupt`다(슬라이드를 알면 번호, zip이 깨졌으면 미특정).
+   슬라이드 번호는 `slide_xml_parts()`가 `presentation.xml` sldIdLst + rels로 매긴다. python-pptx는 로드할 때 파트 이름을 다시 붙이므로
+   `slide.part.partname`을 쓰지 않는다.
+2. PowerPoint 왕복 **`ppt_com_verify.powerpoint_roundtrip(src, timeout_s) -> bytes`**: helper 스레드(`_roundtrip_in_thread`, 자기 CoInitialize)가
+   `%TEMP%/missa_integrity_*`에 사본을 만든다(OneDrive 경로는 PowerPoint가 클라우드 문서로 열어 느리고 잠긴다). 그다음
+   `Open(ReadOnly, WithWindow=False)` → `SaveCopyAs` → 사본을 읽어 **즉시 bytes로 넘긴다**(Event). 문서 Close·Quit·CoUninitialize·temp 삭제는
+   그 뒤 helper가 백그라운드에서 한다. 판정 시간에 Quit(수 초)을 넣지 않기 위해서다.
+   - 붙기: `GetActiveObject` → 실패가 MK_E_UNAVAILABLE이면 `Dispatch`로 띄우고 `launched=True`(+ `Visible=True`, 기존 `_ensure_app`과 같은 버전
+     호환 제약). Dispatch 실패는 `ComRoundtripUnavailable`.
+   - 붙은 인스턴스에 열린 문서가 0개면 빈 keepalive 문서를 하나 만들었다가 닫는다. 프레임 창이 없어 Open이 실패하는 것을 손상으로 오판하지 않으려는 것이다.
+   - Quit: helper가 띄웠고(`launched`) temp 접두사가 아닌 문서가 0개일 때만 한다(규칙 29). `DisplayAlerts`는 바꾸지 않는다.
+   - 예외 분류(`_is_transient_com_error`: hresult 또는 excepinfo scode가 RPC_E_CALL_REJECTED·RETRYLATER·DISCONNECTED·
+     RPC_S_SERVER_UNAVAILABLE·RPC_S_CALL_FAILED이거나 "frame window" 문구): 이런 일시 오류는 Open/SaveCopyAs를 0.5초 뒤 한 번 다시 시도하고,
+     그래도 안 되면 `ComRoundtripUnavailable` → `skipped`다. 그 밖의 Open/SaveCopyAs 예외만 `ComRoundtripFailed` → `corrupt`이고,
+     나머지 helper 실패도 `Unavailable`이다. 시간을 넘기면 `ComRoundtripTimeout` → `timeout`(손상 아님)이다.
+   - 앞선 검사의 helper가 아직 정리 중이면 같은 시간 예산 안에서 먼저 기다린다(죽어 가는 인스턴스에 붙지 않게).
+3. 서명 비교(`slide_signature(s)`·`diff_signatures`): 원본과 사본을 슬라이드별로 비교한다. 비교 항목은 도형 수, 공백을 뺀 텍스트, 글자별
+   명시 fill 종류다. run 개수는 PowerPoint가 인접 run을 합쳐 달라지므로 비교하지 않는다. 손상 A(fill 순서 위반)는 PowerPoint가 fill을 버려
+   글자 fill이 빠진 것으로 잡힌다. 슬라이드 수가 다르거나 Open/Save가 실패해 위치를 못 찾으면 `slides=[]`(미특정)이고, 정적 경고는
+   경고로만 남는다(SPEC §2.1·§6).
+- `ppt_com_verify.shutdown()`은 진행 중인 helper(`_inflight_threads`)를 최대 30초 기다린 뒤 `_discard_app()`을 한다. `powerpoint_roundtrip`이
+  처음 불릴 때 `atexit`에 `shutdown`을 등록한다. `_discard_app()`은 temp 접두사(`INTEGRITY_TEMP_PREFIX`) 문서를 사용자 문서로 세지 않는다.
+- 의존 방향: `missa_sections → ppt_com_verify`(함수 안 지연 import)와 `missa_sections → missa_gui`(`_integrity_com_status`의 지연 import,
+  `_com_verification_enabled`)가 새로 생겼다. `missa_gui`는 `missa_sections`를 import하지 않으므로 순환이 없다.
+- 실측(PowerPoint 16, 구현 후): 생성 중 8.5단계(PowerPoint가 이미 떠 있음) 20260712 1.7초·20260624 0.9~1.3초. 미실행 상태에서
+  20260712 4.1~5.3초. 앞 검사의 정리를 기다리는 연속 검사 6~7초. 실제 손상 A(성탄 밤 재현)는 9/9 슬라이드를 맞혔다.
+- 배선: `main()` 8.5단계(검증 뒤)에서 실행하고 결과를 `missa_gui._last_integrity`에 남긴다. main은 시작할 때 `_last_integrity`·
+  `_pending_output_path`·`_last_output_path`를 비운다. `prs.save()` 직전에 `_pending_output_path`를 남기고, `_last_output_path`는 마지막
+  `print('완료!')` **뒤에** 설정한다(print는 취소 지점이라, 먼저 설정하면 그 print에서 걸린 취소가 결과를 완료로 보고 남긴다).
+  손상이면 결과 PPT를 그대로 두고, GUI는 결과창을 오류로 띄우며 CLI는 `_exit_if_integrity_corrupt()`로 exit 1이다(`_dispatch_cli_or_gui`).
+  `com_verification_enabled=false`나 COM 불가면 `skipped`이고 로그에 한 줄을 남긴다.
+  `warnings`가 있으면 결과(완료/오류)는 그대로 두고 결과창과 로그에 "구조 위반 경고: 슬라이드 N번(사유)"을 덧붙인다(CLI는 exit 0 유지).
+  회귀 스위트는 맨 앞 `test_00_powerpoint_integrity`(함수 단위 parametrize, COM 불가면 skip)에서 같은 함수를 쓴다.
+  `corrupt`만 실패이고, `warnings`는 `warnings.warn`으로 pytest 경고 요약에 남긴다.
+
+**실행 로그 세션 `missa_gui.RunLog`**: `_run_gui_mode`가 입력을 확정한 직후(진행 창 직전) `_begin_run_log(date, key)`로 시작한다
+(`RunLog.start`; 만들지 못하면 None → 결과창에 경고 한 줄). 이때 시분초 `ts`를 한 번 정해 `output/{출력 폴더}/log/{날짜}_{ts}.txt`를 바로 만든다.
+`_run_with_progress_window(main_func, run_log=None)`의 stdout/stderr는 `_TeeStream`(StringIO + 파일, write마다 flush)으로 바꿔 강제 종료에도
+그 시점까지 남게 한다. 예외 트레이스백은 worker가 세션 파일에 직접 쓴다. `_show_result_window(title, text, is_error)`는 로그 파일을 쓰지 않는다
+(`log_text` 인자 제거). 끝은 `_end_run(run_log, ending, mass_type, cancelled)`가 맡는다: `[종료] 완료|오류: …|사용자 중단` 한 줄 →
+(취소면) `_remove_partial_output()` → `archive_run_folder` → `[보관] …` 줄(append). 반환값은 결과창에 덧붙일 경고 한 줄이다. CLI는 세션을 만들지 않는다.
+- 출력 폴더 예외: GUI는 처리 시작 때 `output/{key}/log/`를 만든다. 그래서 JSON 조회가 실패해도 로그만 든 출력 폴더가 남는다. §2.6 ①의
+  "빈 출력 폴더는 만들지 않는다"는 크롤러(`fetch_html`)·CLI 경로 규칙이라 이 경우와 충돌하지 않는다(HEAD의 GUI 경로도 조회 전에 폴더를 만들었다).
+- 진행 창 X(`WM_DELETE_WINDOW`) → `askyesno('중단 확인', 'PPT 생성을 중단할까요?')` '예' → `request_cancel()`. 취소는 `UserCancelled(BaseException)`로
+  협조적으로 한다. `except Exception` 폴백에 삼켜지지 않게 BaseException을 쓴다. `_check_cancel()`(`_report_progress()`와 tee `write()`)은
+  `_arm_cancel(worker)`로 지정한 worker 스레드에서 한 번만 던진다. worker는 `('__done__', text, RUN_CANCELLED)`를 보낸다. '중단하는 중'은 상태 변수
+  `cancelling`으로 들고 있다(표시 문구와 분리, 규칙 19). 확인 창이 떠 있는 동안(`asking`)에는 완료 처리의 `root.destroy()`를 미룬다.
+  취소 시에는 `_pending_output_path`가 있고 `_last_output_path`가 비어 있으면(완료 전) 그 파일을 지운다. 그다음 보관하고 결과창 없이 반환한다.
+
+**실행 기록 보관 `missa_gui.archive_run_folder(mass, date_str, output_key, ts) -> (ok, 대상 경로|사유)`**: 세션을 닫은 뒤
+`output/{출력 폴더}/`를 통째로(`shutil.copytree(..., dirs_exist_ok=True, ignore=ignore_patterns('~$*'))`) 복사한다. 예외는 밖으로 내지 않는다.
+이름은 `archive_folder_name()`, 컴퓨터 이름은 `_computer_name()`(`COMPUTERNAME` → `platform.node()`)이다.
+대상은 `ppt_subdir('{mass}_output', year) / 'log' / '{출력 폴더}_{ts}_{OneDrive 아이디}@{컴퓨터}'`이다. 결과는 로컬 로그에만
+`[보관] …` 한 줄로 덧붙인다. 실패하면 결과창에 경고 한 줄만 붙이고 결과는 바꾸지 않는다.
+- OneDrive 아이디(`pick_onedrive_id`, 레지스트리 읽기 `_read_onedrive_accounts`와 분리):
+  `HKCU\Software\Microsoft\OneDrive\Accounts\*`에서 `UserEmail`이 있는 계정 중, 마운트 경로(`UserFolder`·`ScopeIdToMountPointPathCache`·
+  `Tenants` 경로)가 미사 유형 루트의 가장 긴 접두사인 계정을 고른다. 없으면 첫 이메일 계정, 그것도 없으면 Windows 로그인 이름을 쓴다.
+  `@` 앞부분만 쓰고, 폴더 이름 금지 문자는 `-`로 바꾼다. 경로는 끝에 구분자를 붙여 비교하므로 `OneDrive`가 `OneDrive - Corp`에 걸리지 않는다.
+  `onedrive_account_id(root)`가 둘을 묶고, 폴백 이름은 `getpass.getuser()`다.
 
 ---
 
@@ -275,7 +352,7 @@ slide_no=None, n_slides=None, label_override=None)`(`CANONICAL_LABEL` 매핑, `l
 - 사이트 12/25 페이지(`/DailyMissa/20261225`)는 목록 `a.missaList`(예: `/DailyMissa/20261225/16525`)로 3전례를 노출하고 기본으로 밤 미사를 보여 준다.
   전례별 상세 번호(idx)는 해마다 달라 하드코딩하지 않고 목록에서 찾는다(실측 2025: 16155/16156/16154, 2026: 16525/16526/16527).
 - `LITURGY_SITE_LABEL = {'밤미사': '밤 미사', '새벽미사': '새벽 미사', '낮미사': '낮 미사'}`(leaf 모듈에 둔다 — GUI·CLI가 import).
-- `fetch_html(date_str, liturgy=None)`: `liturgy`가 있으면 날짜 페이지를 받아 링크 텍스트에 해당 라벨이 포함된 `a.missaList`의 href로 상세 페이지를 다시 받는다. 라벨 비교는 공백을 제거하고 하며("밤 미사"/"밤미사" 모두 허용), 못 찾으면 명확한 오류(어떤 전례를 찾지 못했는지)를 내고 빈 출력 폴더는 만들지 않는다(폴더 생성은 조회·파싱 성공 후).
+- `fetch_html(date_str, liturgy=None)`: `liturgy`가 있으면 날짜 페이지를 받아 링크 텍스트에 해당 라벨이 포함된 `a.missaList`의 href로 상세 페이지를 다시 받는다. 라벨 비교는 공백을 제거하고 하며("밤 미사"/"밤미사" 모두 허용), 못 찾으면 명확한 오류(어떤 전례를 찾지 못했는지)를 내고 빈 출력 폴더는 만들지 않는다(폴더 생성은 조회·파싱 성공 후). 이것은 크롤러·CLI 경로의 규칙이다. GUI가 처리 시작 때 만드는 `output/{key}/log/`(실행 로그)는 예외다(§1.11).
 - 실측(2026-11-21): 3개 상세 페이지 모두 기존 `parse_missa()`가 그대로 파싱된다. 입당송·제1독서·화답송·제2독서·복음 환호송·복음·영성체송 전부 본문이 있다.
   낮 미사의 복음 환호송은 `title`(출처 표기)만 빈 문자열이고 본문(content)은 있으므로 파서 변경은 필요 없다.
   `liturgy` 값은 `extract_liturgy_name()`이 전례마다 다르게 나온다(예: "주님 성탄 대축일 - 밤 미사") → 결과 PPT 파일명 `{날짜}_{liturgy}.pptx`가 이미 전례별로 구분된다(파일명 변경 없음).

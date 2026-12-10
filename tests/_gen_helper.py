@@ -64,10 +64,16 @@ def generate_case(date_str: str, hymns: dict = None):
     cfg.write_text(json.dumps({"onedrive_common_folder": str(common)} if common.is_dir() else {}), encoding="utf-8")
     env = dict(os.environ, MISSA_CONFIG_FILE=str(cfg))
     result = subprocess.run(args, cwd=root, capture_output=True, text=True, encoding="utf-8", env=env)
-    assert result.returncode == 0, (
-        f"{date_str} 생성 실패 (exit={result.returncode})\n"
-        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
-    )
+    if result.returncode != 0:
+        # 손상 검사(main 8.5) 때문에 exit 1이 됐으면 손상 슬라이드 번호가 첫머리에 보이게 한다 — 진행 로그는 길어서 끝부분만.
+        both = f"{result.stdout}\n{result.stderr}"
+        integrity = [ln.strip() for ln in both.splitlines() if "손상 검사" in ln or "손상되었습니다" in ln
+                     or "손상으로 열립니다" in ln or "구조 위반 경고" in ln]
+        raise AssertionError(
+            f"{date_str} 생성 실패 (exit={result.returncode})\n"
+            + "".join(f"{ln}\n" for ln in dict.fromkeys(integrity))
+            + f"stdout(끝):\n{result.stdout[-3000:]}\nstderr(끝):\n{result.stderr[-2000:]}"
+        )
     assert "모든 검증 통과!" in result.stdout, (
         f"{date_str} 내부 검증(validate) 실패\nstdout:\n{result.stdout}"
     )
@@ -76,6 +82,13 @@ def generate_case(date_str: str, hymns: dict = None):
     path = max(outs, key=lambda f: f.stat().st_mtime)
     _CACHE[date_str] = (path, result.stdout)
     return _CACHE[date_str]
+
+
+def skipped_integrity(*_a, **_k):
+    """main()을 프로세스 안에서 돌리는 테스트용 `check_pptx_integrity` 대체 — 실제 PowerPoint 왕복을 건너뛴다(규칙 20).
+    실제 검사는 회귀 맨 앞 test_00_powerpoint_integrity가 맡는다."""
+    import missa_sections
+    return missa_sections.IntegrityResult('skipped', reason='테스트 스텁')
 
 
 def generated_path(date_str: str) -> Path:

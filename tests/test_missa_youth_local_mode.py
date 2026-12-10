@@ -154,8 +154,9 @@ def test_run_gui_mode_asks_roots_before_combined_popup(monkeypatch):
                             lambda mass_type: (calls.append("combined"), ("20261004", {}))[1])
         monkeypatch.setattr(m, "_ask_numbers_popup", lambda n, s: {})
         monkeypatch.setattr(m, "_ask_youth_hymn_popup", lambda: {})
-        monkeypatch.setattr(m, "_run_with_progress_window", lambda fn: ("", ""))
+        monkeypatch.setattr(m, "_run_with_progress_window", lambda fn, **k: ("", ""))
         monkeypatch.setattr(m, "_show_result_window", lambda *a, **k: None)
+        monkeypatch.setattr(m, "_begin_run_log", lambda *a, **k: None)  # 저장소 output/에 실행 로그를 만들지 않게
         m._preloaded_inputs[0] = None
         try:
             m._run_gui_mode(kr)

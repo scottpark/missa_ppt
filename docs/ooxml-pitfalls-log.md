@@ -807,11 +807,17 @@ hlinkClick → hlinkMouseOver → rtl → extLst`다. 독서·복음 본문 run�
 "첫 font 태그(latin/ea/cs/sym) 앞"에 새 fill을 넣었는데, 성탄 밤미사 템플릿의 rPr가 `solidFill → effectLst → latin` 순서라 fill 삭제 후
 삽입 결과가 `effectLst → solidFill → latin`이 되어 스키마를 위반했다. fill은 `a:ln`이 있으면 그 바로 뒤, 없으면 맨 앞에 넣는다(`_set_rpr_fill`).
 
-**발견 경위 (2026-11-21):** 밤미사 결과 PPT의 제1독서(38~40)·제2독서(48,49)·복음(54~57) 본문 9장을 PowerPoint COM이 'Title Slide' 빈
-슬라이드로 읽었다. python-pptx로는 정상 텍스트였고 `validate_pptx_structure()`도 통과해 구조 검증으로는 잡히지 않았다 — 순서 위반은
-PowerPoint에서 열어 봐야 드러난다. 낮미사 템플릿은 rPr에 effectLst가 없어 증상이 없던 잠재 버그였다. 확인은 결과 pptx를 COM으로 열어
-슬라이드별 `CustomLayout.Name`/텍스트를 python-pptx와 비교한다. 같은 패턴(fill 삽입 위치를 font 태그 기준으로 잡는 곳)을 grep했으나
+**발견 경위 (2026-11-21):** 밤미사 결과 PPT의 제1독서·제2독서·복음 본문 9장이 PowerPoint에서 본문 없이 빈 화면처럼 보였다.
+python-pptx로는 정상 텍스트였고 `validate_pptx_structure()`도 통과해 구조 검증으로는 잡히지 않았다 — 순서 위반은 PowerPoint에서 열어 봐야
+드러난다. 낮미사 템플릿은 rPr에 effectLst가 없어 증상이 없던 잠재 버그였다. 같은 패턴(fill 삽입 위치를 font 태그 기준으로 잡는 곳)을 grep했으나
 다른 모듈에는 없었다(`missa_ooxml_utils`의 ◎ run은 새 rPr에 fill을 먼저 넣고 font를 append하는 정상 순서).
+
+**정정 (2026-12-10, 손상 검사 설계 실측):** 당시 "COM이 'Title Slide' 빈 슬라이드로 읽었다"고 적었으나 재현해 보니 사실이 아니었다. 수정 전 코드로
+성탄 밤 템플릿을 다시 생성한 결과(위반 슬라이드 41·42·43·52·53·58·59·60·61)를 COM으로 읽으면 레이아웃·도형 수·텍스트가 모두 python-pptx와
+같았다. 실제 메커니즘은 PowerPoint가 순서가 틀린 `<a:solidFill>`(effectLst 뒤)을 **버리는** 것이다. `SaveCopyAs` 사본의 같은 run에서 solidFill이
+사라졌고, 본문 글자가 기본색(검정)으로 돌아가 검은 배경에서 안 보였다(`Slide.Export` PNG로 확인). 그러므로 COM으로 텍스트·레이아웃을 비교해서는
+이 손상을 못 잡는다. PowerPoint가 다시 저장한 사본에서 **글자별 명시 fill**이 빠졌는지 비교해야 한다(`missa_sections.check_pptx_integrity`).
+당시 "Title Slide" 진단은 python-pptx가 로드할 때 슬라이드 파트 이름을 다시 붙이는 문제(zip 이름 ≠ 표시 순서, 아래 2026-12-10 절)와 섞였을 가능성이 크다.
 
 ## PowerPoint COM은 사용자 인스턴스에 붙을 수 있다 (2026-11-18)
 
@@ -829,3 +835,31 @@ PowerPoint에서 열어 봐야 드러난다. 낮미사 템플릿은 rPr에 effec
 
 수정: ◎ 줄도 탭 run을 찾아 그 다음 run을 본문으로 쓰고, 구두점 run이 따로 없으면 본문 run 끝에 붙인다. 탭 run이 없는 기존 3·4-run 구조는
 그대로 동작한다. 같은 분기가 있는 곳을 고칠 때는 형제 분기(○/◎, 첫/마지막)를 한꺼번에 점검한다.
+
+## python-pptx는 로드할 때 슬라이드 파트 이름을 다시 붙인다 — zip XML과 슬라이드 번호는 sldIdLst로 짝짓는다 (2026-12-10)
+
+python-pptx는 프레젠테이션을 열 때 슬라이드 파트 이름을 표시 순서(`/ppt/slides/slide1.xml`…)로 다시 붙인다. 그래서 `slide.part.partname`은
+zip 안의 실제 파트 이름과 다를 수 있다. 우리 결과 PPT는 슬라이드 삽입·삭제를 많이 해서 정상 표본 4개 모두 zip 이름이 표시 순서와 달랐다.
+zip을 직접 읽어 "N번째 슬라이드"를 찾을 때(손상 검사·합성 손상 fixture 등)는 `ppt/presentation.xml`의 `p:sldIdLst` 순서를
+`ppt/_rels/presentation.xml.rels`로 따라가 파트를 정한다(`missa_sections.slide_xml_parts`).
+
+**발견 경위:** 손상 검사 설계 실측 때 처음 만든 합성 손상이 엉뚱한 슬라이드에 들어갔다. `slide.part.partname`으로 zip 파트를 골랐기 때문이다.
+2026-11-21 규칙 30 진단에서 "COM이 Title Slide로 읽었다"고 잘못 적은 것도 이 문제와 섞였을 가능성이 크다.
+
+## OneDrive 폴더 안 파일을 PowerPoint로 열면 클라우드 문서가 된다 — COM 검사는 %TEMP% 사본으로 (2026-12-10)
+
+OneDrive 동기화 폴더 안의 pptx를 `Presentations.Open`으로 열면 PowerPoint가 클라우드 문서로 취급한다(`FullName`이 `https://d.docs.live.net/…`).
+그러면 Close가 1.6~2.0초, 사용자 인스턴스에서는 18초까지 걸리고, 연 동안 Python이 같은 파일을 읽지 못한다(`PermissionError`). 시간 제한이 있는
+COM 검사나 검사 직후 파일을 다시 읽는 코드는 로컬 `%TEMP%` 사본을 열어야 한다(`ppt_com_verify.powerpoint_roundtrip`, 접두사 `missa_integrity_`).
+기존 줄 수 실측의 probe 파일은 이미 temp에 만들고 있어서 해당 없다.
+
+## COM 참조·초기화 상태를 남기는 코드와 테스트는 좀비 PowerPoint를 만든다 (2026-12-10)
+
+1. **helper 스레드**: 별도 스레드가 COM 참조를 쥔 채 프로세스가 끝나면, 우리가 띄운 PowerPoint가 Quit 뒤에도 10초 넘게 남는다
+   (`proto_thread_nowait.py` 실측). 종료 경로(`ppt_com_verify.shutdown`)는 진행 중인 helper를 기다린 뒤(최대 30초) 정리한다. helper 안에서는
+   문서 프록시를 Quit 전에 놓고 `app`은 Quit 뒤에 놓는다. 예외 객체를 스레드 밖으로 넘기지 않고 종류·문구만 넘긴다(traceback 프레임이 COM 참조를 붙든다).
+2. **테스트**: 실제 `ppt_com_verify.shutdown()`을 부르는 단위 테스트는 같은 프로세스의 앞선 테스트가 띄운 실제 PowerPoint(`_app`)를 망가뜨릴 수 있다.
+   `CoUninitialize`와 `_available_cache` 초기화가 일어나 프로세스 종료 때 그 인스턴스를 Quit하지 못한다. 이런 테스트는 `_com_initialized`·`_available_cache`를
+   monkeypatch로 격리한다(`test_shutdown_waits_for_inflight_helper`에서 재현·수정). `tests/test_ppt_com_verify.py`도 autouse 픽스처가 `_app`을
+   None으로 되돌려 모듈 끝 `shutdown()`이 Quit 대상을 잃고 `/AUTOMATION` 좀비를 남긴다(HEAD에서도 재현, 아직 고치지 않음).
+3. 좀비 정리는 명령줄이 `/AUTOMATION -Embedding`인 프로세스(우리가 COM으로 띄운 것)만 대상으로 한다(규칙 29).

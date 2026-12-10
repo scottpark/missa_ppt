@@ -10,17 +10,17 @@
 
 - `missa_to_ppt.py` — 진입점. CLI 인자·파일 탐색·JSON 로드·`main()`/`_run_gui_mode()` 분기.
 - `missa_ooxml_utils.py` — 슬라이드/도형 복사·rId 매핑·배경 상속 등 OOXML 저수준 프리미티브.
-- `missa_gui.py` — Tkinter 팝업 전부 + config.json 로드/저장 + OneDrive 로컬 폴더 루트 3종(공용/성인/청년)·찾아보기 시작 폴더 기억·결과 복사.
+- `missa_gui.py` — Tkinter 팝업 전부 + config.json 로드/저장 + OneDrive 로컬 폴더 루트 3종(공용/성인/청년)·찾아보기 시작 폴더 기억·결과 복사 + 실행 로그(`RunLog`)·진행 창 중단·실행 기록 OneDrive 보관.
 - `missa_reading_layout.py` — 독서·복음 절 파싱 → COM 실측으로 슬라이드마다 정확히 9줄씩 채우기(폴백 Pillow).
-- `missa_sections.py` — 섹션 탐색(`find_sections`)과 검증(`validate*`).
+- `missa_sections.py` — 섹션 탐색(`find_sections`)과 검증(`validate*`) + 결과 PPT 손상 검사(`check_pptx_integrity`).
 - `missa_content_updaters.py` — 화답송·성가·입당송 등 섹션별 콘텐츠 갱신(`update_*`).
 - `missa_psalm_score_image.py` — 화답송 악보 원본 이미지 → 슬라이드 변환(leaf 모듈; 성인미사 화답송은 텍스트 전용이라 청년 성가 PDF 모듈의 이미지 유틸로만 쓰임).
 - `missa_youth_gospel.py` — 청년미사 영문 독서/복음 조회(universalis.com).
 - `missa_youth_hymn_pdf.py` — PDF 성가집(나주노/야훼이레) → 성가 슬라이드 PPT 생성.
 - `missa_updater.py` — GitHub 기반 자동 업데이트(화이트리스트 파일만 덮어씀).
-- `ppt_com_verify.py` — PowerPoint COM으로 실제 줄 수 실측 검증.
+- `ppt_com_verify.py` — PowerPoint COM으로 실제 줄 수 실측 검증 + 손상 검사용 PowerPoint 왕복(`powerpoint_roundtrip`).
 - `tests/` — 테스트 전부(`test_missa_progression.py`=신규 동작 명세, `test_missa_regression.py`
-  =회귀, 나머지는 OneDrive 폴더 루트/GUI/COM/업데이터별 분리). 저장소 루트 `conftest.py`가 `sys.path`에
+  =회귀, `test_missa_integrity_runlog.py`=손상 검사·실행 로그·보관, 나머지는 OneDrive 폴더 루트/GUI/COM/업데이터별 분리). 저장소 루트 `conftest.py`가 `sys.path`에
   루트를 추가해 `tests/`에서 루트의 런타임 모듈을 import할 수 있게 한다.
 - `dist/` — 빌드 산출물(배포 zip) 전용 폴더, git 추적 안 함.
 - `docs/` — 4단계 문서 체계: `PRD.md`(한 장) · `SPECS/SPEC_*.md`(기능별 명세, 절 번호 매핑은
@@ -115,6 +115,9 @@ SPEC에 확정 결정으로 반영해 리뷰를 요청한다(열린 질문을 SP
 30. **rPr에 fill을 다시 넣을 때 위치는 'font 태그 앞'이 아니라 'a:ln 바로 뒤(없으면 맨 앞)'** — 스키마 순서는 ln→fill→effectLst→...→latin/ea/cs/sym이라
     effectLst가 있는 템플릿에서 font 기준으로 넣으면 순서가 깨져 PowerPoint만 슬라이드를 못 읽는다(python-pptx는 정상). `_set_rpr_fill`(2026-11-21).
 31. **라벨/탭/본문 run 경계는 run 인덱스가 아니라 탭 run 위치로 찾고, 형제 분기(○/◎)를 함께 고친다** — 템플릿마다 탭이 라벨 run에 붙어 있거나 별도 run이다. 인덱스 가정은 탭 run에 본문을 덮어써 탭과 본문 서식을 잃는다(2026-11-23, 밤미사 알렐루야).
+32. **zip XML과 슬라이드 번호는 `slide.part.partname`이 아니라 sldIdLst로 짝짓는다** — python-pptx는 로드할 때 파트 이름을 표시 순서로 다시 붙인다. 우리 결과 PPT는 zip 이름이 표시 순서와 다르다(`slide_xml_parts`, 2026-12-10).
+33. **OneDrive 폴더 안 파일을 COM으로 열지 말고 %TEMP% 사본을 연다** — PowerPoint가 클라우드 문서로 열어 Close가 수 초~18초 걸리고 그동안 파일이 잠긴다(2026-12-10, 손상 검사).
+34. **COM 참조·초기화 상태를 남기는 helper 스레드와 테스트는 좀비 PowerPoint를 만든다** — 종료 경로에서 helper를 join한다. 실제 `shutdown()`을 부르는 테스트는 `_com_initialized`·`_available_cache`를 격리한다(2026-12-10).
 
 ## 회귀 테스트
 

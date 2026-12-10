@@ -1693,6 +1693,10 @@ def e_full_output(tmp_path_factory):
     }
     orig_argv = _e_sys.argv
     _e_sys.argv = ['missa_to_ppt.py']
+    # 손상 검사(2026-12-10)는 실제 PowerPoint를 띄운다 — 이 픽스처의 목적이 아니므로 건너뜀 결과로 대체(규칙 20).
+    import _gen_helper as _e_gen
+    orig_check = mtp.check_pptx_integrity
+    mtp.check_pptx_integrity = _e_gen.skipped_integrity
 
     try:
         mtp.main()
@@ -1705,6 +1709,7 @@ def e_full_output(tmp_path_factory):
         mtp._preloaded_inputs[0] = None
         mtp.OUTPUT_ROOT = orig_output_root
         mtp.missa_youth_gospel.get_youth_mass = orig_get_youth_mass
+        mtp.check_pptx_integrity = orig_check
 
 
 def test_e1_full_pipeline_does_not_upload_result_to_onedrive(e_full_output):
@@ -2001,6 +2006,9 @@ def test_f3_log_dir_wiring_points_to_youth_output_folder_after_main_run(tmp_path
         'hymn_numbers': {}, '성가_선택': 성가_선택,
     }
     monkeypatch.setattr(_f3_sys, 'argv', ['missa_to_ppt.py'])
+    import _gen_helper as _f3_gen
+    # 손상 검사(실제 PowerPoint)는 이 테스트의 목적이 아니다(규칙 20).
+    monkeypatch.setattr(mtp, 'check_pptx_integrity', _f3_gen.skipped_integrity)
 
     try:
         mtp.main()
@@ -2412,8 +2420,9 @@ def test_j3m_run_gui_mode_skips_mass_type_popup_and_uses_given_kr(monkeypatch):
         lambda mass_type: (calls.append(('combined', mass_type)), ('20260927', {}))[1],
     )
     monkeypatch.setattr(mtp, '_ask_youth_hymn_popup', lambda: (calls.append('youth_hymn'), {})[1])
-    monkeypatch.setattr(mtp, '_run_with_progress_window', lambda fn: (calls.append('progress'), ('', ''))[1])
+    monkeypatch.setattr(mtp, '_run_with_progress_window', lambda fn, **k: (calls.append('progress'), ('', ''))[1])
     monkeypatch.setattr(mtp, '_show_result_window', lambda *a, **k: calls.append(('result', a, k)))
+    monkeypatch.setattr(mtp, '_begin_run_log', lambda *a, **k: None)  # 저장소 output/에 실행 로그를 만들지 않게
     mtp._preloaded_inputs[0] = None
     try:
         mtp._run_gui_mode('청년')
@@ -4030,8 +4039,10 @@ def _xmas_gui_stubs(monkeypatch, date_str, calls):
     monkeypatch.setattr(mtp, "ensure_ppt_roots", lambda mt, ask_if_missing=False: True)
     monkeypatch.setattr(mtp, "_ask_combined_input_popup", lambda mass_type: (date_str, {"성가": {}}))
     monkeypatch.setattr(mtp, "_ask_numbers_popup", lambda d, s: (calls.append(("numbers", s)), {})[1])
-    monkeypatch.setattr(mtp, "_run_with_progress_window", lambda fn: ("", ""))
+    monkeypatch.setattr(mtp, "_run_with_progress_window", lambda fn, **k: ("", ""))
     monkeypatch.setattr(mtp, "_show_result_window", lambda *a, **k: None)
+    # 실행 로그·보관(2026-12-10)이 저장소 output/과 실제 OneDrive에 쓰지 않게 막는다.
+    monkeypatch.setattr(mtp, "_begin_run_log", lambda *a, **k: None)
 
 
 def test_xmas_gui_mode_christmas_passes_liturgy_and_weekday_numbers_popup(monkeypatch):
@@ -4416,4 +4427,3 @@ def test_rprorder_white_run_without_rpr_unchanged_behavior():
     r = _rpr_parse(f'<a:r xmlns:a="{_RPR_A}"><a:t>x</a:t></a:r>')
     out = _rpr_rl._white_run("가", r)
     assert out.find(f"{{{_RPR_A}}}rPr") is None
-

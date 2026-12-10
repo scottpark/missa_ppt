@@ -47,6 +47,280 @@ def _log_dir_for(date_str: str, output_key: str = None) -> Path:
     return Path(OUTPUT_ROOT) / (output_key or date_str) / 'log'
 
 
+class RunLog:
+    """GUI 실행 한 번의 로그 파일(`output/{출력 폴더}/log/{날짜}_{시분초}.txt`). 처리 시작 때 바로 만들고 write마다
+    flush한다 — 콘솔 닫기·강제 종료처럼 정리 코드가 돌지 않는 종료에도 그때까지의 로그가 남게(SPEC §2.2).
+    시분초(ts)는 OneDrive 보관 폴더 이름에도 그대로 쓴다."""
+
+    def __init__(self, path: Path, ts: str, date_str: str, output_key: str, fh):
+        self.path = path
+        self.ts = ts
+        self.date_str = date_str
+        self.output_key = output_key
+        self._fh = fh
+        self._at_line_start = True
+
+    @classmethod
+    def start(cls, date_str: str, output_key: str, now=None) -> 'RunLog':
+        from datetime import datetime
+        ts = (now or datetime.now()).strftime('%H%M%S')
+        log_dir = _log_dir_for(date_str, output_key)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        path = log_dir / f'{date_str}_{ts}.txt'
+        return cls(path, ts, date_str, output_key, open(path, 'w', encoding='utf-8', newline='\n'))
+
+    @property
+    def closed(self) -> bool:
+        return self._fh is None
+
+    def write(self, s: str) -> None:
+        fh = self._fh
+        if fh is None or not s:
+            return
+        try:
+            fh.write(s)
+            fh.flush()
+            self._at_line_start = s.endswith('\n')
+        except (OSError, ValueError):
+            pass
+
+    def finish(self, line: str) -> None:
+        """종료 방식 한 줄(`[종료] …`)을 쓰고 닫는다. 두 번째 호출부터는 아무것도 하지 않는다."""
+        if self._fh is None:
+            return
+        self.write(('' if self._at_line_start else '\n') + f'{line}\n')
+        try:
+            self._fh.close()
+        except OSError:
+            pass
+        self._fh = None
+
+    def append_line(self, line: str) -> None:
+        """닫힌 뒤에 덧붙이는 줄(보관 결과). 보관 복사 뒤에 쓰므로 OneDrive 사본에는 들어가지 않는다."""
+        try:
+            with open(self.path, 'a', encoding='utf-8', newline='\n') as f:
+                f.write(f'{line}\n')
+        except OSError:
+            pass
+
+
+class UserCancelled(BaseException):
+    """진행 창 X → '예'로 사용자가 중단함. Exception이 아닌 BaseException인 이유: COM 실측 등 곳곳의 `except Exception`
+    폴백이 취소를 'COM 실패'로 삼키고 처리를 계속하기 때문이다."""
+
+
+# _run_with_progress_window가 보내는 '사용자 중단' 표식(오류 문구와 구분하려고 문자열이 아닌 객체).
+RUN_CANCELLED = object()
+
+_cancel_state = {'event': None, 'worker': None, 'raised': False}
+
+
+def _arm_cancel(worker) -> None:
+    """worker 스레드 하나에 대해 취소를 받을 준비를 한다(None이면 해제)."""
+    import threading
+    _cancel_state['event'] = threading.Event() if worker is not None else None
+    _cancel_state['worker'] = worker
+    _cancel_state['raised'] = False
+
+
+def request_cancel() -> None:
+    ev = _cancel_state['event']
+    if ev is not None:
+        ev.set()
+
+
+def _check_cancel() -> None:
+    """worker 스레드에서만, 한 번만 UserCancelled를 던진다 — 이후의 정리 코드(finally/except 안 print)를 다시 끊지 않게."""
+    import threading
+    ev = _cancel_state['event']
+    if (ev is None or not ev.is_set() or _cancel_state['raised']
+            or threading.current_thread() is not _cancel_state['worker']):
+        return
+    _cancel_state['raised'] = True
+    raise UserCancelled()
+
+
+def _remove_partial_output() -> bool:
+    """취소 시 저장을 시작했지만 완료되지 않은 결과 PPT만 지운다. 저장 전 취소면 이전 실행의 결과를 건드리지 않는다."""
+    pending = _pending_output_path[0]
+    if pending is None or _last_output_path[0] is not None:
+        return False
+    try:
+        Path(pending).unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return False
+
+
+def _begin_run_log(date_str: str, output_key: str):
+    """처리 시작(진행 창 직전)에 실행 로그를 연다. 만들지 못하면 None — 로그 때문에 PPT 생성을 막지 않는다."""
+    try:
+        return RunLog.start(date_str, output_key)
+    except OSError:
+        return None
+
+
+def _end_run(run_log, ending: str, mass_type: str = None, cancelled: bool = False):
+    """실행 끝 정리: 종료 줄 → (취소면) 미완성 결과 PPT 삭제 → OneDrive 보관. 보관 결과는 로컬 로그에만 한 줄 남긴다.
+    반환값은 결과창에 덧붙일 경고 한 줄(없으면 None) — 표시용이라 로그 파일 내용과 섞지 않는다(규칙 19)."""
+    if run_log is not None:
+        run_log.finish(ending)
+    if cancelled:
+        _remove_partial_output()
+    if run_log is None or mass_type is None:
+        return None
+    ok, msg = archive_run_folder(mass_type, run_log.date_str, run_log.output_key, run_log.ts)
+    run_log.append_line(f'[보관] {msg}에 복사' if ok else f'[보관] 복사 실패: {msg}')
+    return None if ok else f'[경고] 실행 기록을 OneDrive에 보관하지 못했습니다: {msg}'
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 실행 기록 OneDrive 보관(SPEC_실행기록_손상검사 §2.3): output/{출력 폴더}/ 통째 → {루트}/{YYYY}/log/{보관 폴더}/
+# ─────────────────────────────────────────────────────────────────────────────
+
+_FOLDER_NAME_FORBIDDEN = re.compile(r'[\\/:*?"<>|]')
+
+
+def archive_folder_name(output_key: str, ts: str, account_id: str, computer: str) -> str:
+    return _FOLDER_NAME_FORBIDDEN.sub('-', f'{output_key}_{ts}_{account_id}@{computer}')
+
+
+def _read_onedrive_accounts() -> list:
+    """HKCU\\Software\\Microsoft\\OneDrive\\Accounts\\* → [{'name','email','mounts'}]. 읽지 못하면 빈 목록."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+
+    def _val(key, name):
+        try:
+            return str(winreg.QueryValueEx(key, name)[0])
+        except OSError:
+            return ''
+
+    def _subkeys(key):
+        i = 0
+        while True:
+            try:
+                yield winreg.EnumKey(key, i)
+            except OSError:
+                return
+            i += 1
+
+    def _values(key):
+        i = 0
+        while True:
+            try:
+                yield winreg.EnumValue(key, i)
+            except OSError:
+                return
+            i += 1
+
+    out = []
+    try:
+        base = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\OneDrive\Accounts')
+    except OSError:
+        return out
+    for name in list(_subkeys(base)):
+        try:
+            ak = winreg.OpenKey(base, name)
+        except OSError:
+            continue
+        mounts = [_val(ak, 'UserFolder')]
+        try:
+            mounts += [str(v[1]) for v in _values(winreg.OpenKey(ak, 'ScopeIdToMountPointPathCache'))]
+        except OSError:
+            pass
+        try:
+            tk = winreg.OpenKey(ak, 'Tenants')
+            for tn in list(_subkeys(tk)):
+                # 비즈니스 계정의 SharePoint 라이브러리 동기화 경로는 값 '이름'이 경로다(이 PC에 없어 실측 못 함).
+                mounts += [str(v[0]) for v in _values(winreg.OpenKey(tk, tn)) if ':\\' in str(v[0])]
+        except OSError:
+            pass
+        out.append({'name': name, 'email': _val(ak, 'UserEmail'), 'mounts': [m for m in mounts if m]})
+    return out
+
+
+def _norm_dir(p) -> str:
+    return os.path.normcase(os.path.normpath(str(p))).rstrip('\\/') + os.sep
+
+
+def pick_onedrive_id(accounts: list, root, fallback: str) -> str:
+    """미사 유형 루트를 동기화하는 계정(마운트 경로가 가장 긴 접두사) → 이메일 있는 첫 계정(이름순) → fallback.
+    이메일의 '@' 앞부분만 돌려준다. 경로 끝에 구분자를 붙여 비교해 'OneDrive'가 'OneDrive - Corp'에 걸리지 않게 한다."""
+    cands = [a for a in sorted(accounts, key=lambda a: a.get('name', '')) if '@' in (a.get('email') or '')]
+    best, best_len = None, -1
+    if root:
+        r = _norm_dir(root)
+        for a in cands:
+            for m in a.get('mounts') or ():
+                nm = _norm_dir(m)
+                if r.startswith(nm) and len(nm) > best_len:
+                    best, best_len = a, len(nm)
+    chosen = best or (cands[0] if cands else None)
+    return chosen['email'].split('@')[0] if chosen else fallback
+
+
+def onedrive_account_id(root) -> str:
+    import getpass
+    try:
+        fallback = getpass.getuser()
+    except Exception:
+        fallback = os.environ.get('USERNAME') or 'unknown'
+    return pick_onedrive_id(_read_onedrive_accounts(), root, fallback)
+
+
+def _computer_name() -> str:
+    import platform
+    return os.environ.get('COMPUTERNAME') or platform.node() or 'unknown'
+
+
+def archive_run_folder(mass_type: str, date_str: str, output_key: str, ts: str) -> tuple:
+    """로컬 출력 폴더를 통째로 OneDrive `{루트}/{YYYY}/log/{보관 폴더}/`에 복사한다(`~$` 잠금 파일 제외).
+    예외를 밖으로 내지 않는다: (True, 대상 경로) 또는 (False, 실패 사유). 실패해도 실행 결과는 바뀌지 않는다."""
+    import shutil
+    try:
+        root = get_root(mass_type)
+        if root is None:
+            return False, f"'{_ROOT_SPECS[mass_type][1]}' 폴더가 설정되지 않음"
+        src = Path(OUTPUT_ROOT) / output_key
+        if not src.is_dir():
+            return False, f'출력 폴더 없음: {src}'
+        name = archive_folder_name(output_key, ts, onedrive_account_id(root), _computer_name())
+        dest = ppt_subdir(f'{mass_type}_output', year=date_str[:4]) / 'log' / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns('~$*'))
+        return True, str(dest)
+    except Exception as exc:
+        return False, f'{type(exc).__name__}: {exc}'
+
+
+class _TeeStream:
+    """진행 창의 stdout/stderr 대체: 결과창용 버퍼와 실행 로그 파일에 함께 쓴다. pythonw에서는 원래 sys.stdout이 None일 수
+    있어 원래 스트림으로는 중계하지 않는다."""
+
+    def __init__(self, buffer, run_log):
+        self._buffer = buffer
+        self._run_log = run_log
+
+    def write(self, s):
+        self._buffer.write(s)
+        if self._run_log is not None:
+            self._run_log.write(s)
+        # main()의 모든 print가 지나가는 곳이라 취소 지점으로 쓴다(_report_progress가 없는 긴 구간도 잡힌다).
+        _check_cancel()
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def getvalue(self):
+        return self._buffer.getvalue()
+
+
 # ─── GUI 상태 변수 ───────────────────────────────────────────────────────────
 _progress_callback = [None]        # 진행률 콜백 (진행 창 표시 중에만 설정)
 _first_dialog_pos  = [None, None]  # 첫 번째 다이얼로그 위치 (x, y)
@@ -55,6 +329,8 @@ _last_date_str     = [None]        # main()이 사용한 날짜 문자열
 _last_output_key   = [None]        # main()이 사용한 출력 폴더 키(output_folder_key() 결과)
 _last_output_mass    = [None]        # main()이 처리한 미사 유형('adult'|'youth') — 결과창 '원드라이브로 복사'용
 _preloaded_inputs  = [None]        # EXE 흐름에서 main() 호출 전에 미리 수집한 입력값
+_last_integrity    = [None]        # main()의 결과 PPT 손상 검사 결과(missa_sections.IntegrityResult)
+_pending_output_path = [None]      # main()이 저장을 시작한 결과 PPT 경로 — 취소 시 미완성 파일 삭제용
 
 # ─── UI 테마 (brokenbaykcc.org Look & Feel) ─────────────────────────────────
 _UI = {
@@ -1579,7 +1855,9 @@ def _ask_combined_input_popup(mass_type: str = 'adult') -> tuple:
 
 def _report_progress(pct: int, label: str = ''):
 
-    """main() 내부에서 진행률을 진행 창으로 전달한다."""
+    """main() 내부에서 진행률을 진행 창으로 전달한다. 진행 창 X로 중단을 요청했으면 여기서 멈춘다."""
+
+    _check_cancel()
 
     cb = _progress_callback[0]
 
@@ -1599,9 +1877,11 @@ _POWERPOINT_NOTICE_TEXT = (
 _POWERPOINT_NOTICE_SECONDS = 5
 
 
-def _run_with_progress_window(main_func):
+def _run_with_progress_window(main_func, run_log: 'RunLog' = None):
 
     """main_func 을 워커 스레드로 실행하고 진행률 팝업을 메인 스레드에서 표시한다.
+
+    run_log가 있으면 진행 로그와 오류 트레이스백을 그 파일에 바로바로 쓴다(종료 줄은 호출부가 쓴다).
 
     반환: (output_text, error_text_or_None)
 
@@ -1695,9 +1975,9 @@ def _run_with_progress_window(main_func):
 
 
 
-    log_out = io.StringIO()
+    log_out = _TeeStream(io.StringIO(), run_log)
 
-    log_err = io.StringIO()
+    log_err = _TeeStream(io.StringIO(), run_log)
 
     orig_out, orig_err = sys.stdout, sys.stderr
 
@@ -1718,6 +1998,14 @@ def _run_with_progress_window(main_func):
             sys.stdout, sys.stderr = orig_out, orig_err
 
             pq.put(('__done__', full_txt, None))
+
+        except UserCancelled:
+
+            full_txt = log_out.getvalue() + log_err.getvalue()
+
+            sys.stdout, sys.stderr = orig_out, orig_err
+
+            pq.put(('__done__', full_txt, RUN_CANCELLED))
 
         except SystemExit as _e:
 
@@ -1747,6 +2035,9 @@ def _run_with_progress_window(main_func):
 
             full_txt = log_out.getvalue() + log_err.getvalue() + '\n' + tb_str
 
+            if run_log is not None:
+                run_log.write('\n' + tb_str)
+
             sys.stdout, sys.stderr = orig_out, orig_err
 
             # 팝업에는 예외 메시지만 간결하게, 트레이스백은 로그 파일(full_txt)에만 남긴다.
@@ -1761,6 +2052,8 @@ def _run_with_progress_window(main_func):
 
     t = threading.Thread(target=worker, daemon=True)
 
+    _arm_cancel(t)
+
     t.start()
 
 
@@ -1768,6 +2061,26 @@ def _run_with_progress_window(main_func):
     polling = [True]
 
     _after_id = [None]
+
+    asking = [False]
+    cancelling = [False]   # 표시 문구(label_var)와 별개로 처리 상태를 들고 있는다(규칙 19)
+
+    def _on_close():
+        # 창을 바로 닫지 않는다: worker가 다음 print/진행률 지점에서 멈출 때까지 기다려야 미완성 파일 정리와 로그가 맞는다.
+        if not polling[0]:
+            return
+        from tkinter import messagebox
+        asking[0] = True
+        try:
+            answer = messagebox.askyesno('중단 확인', 'PPT 생성을 중단할까요?', parent=root)
+        finally:
+            asking[0] = False
+        if answer and polling[0]:
+            request_cancel()
+            cancelling[0] = True
+            label_var.set('중단하는 중...')
+
+    root.protocol('WM_DELETE_WINDOW', _on_close)
 
     def poll():
 
@@ -1801,17 +2114,30 @@ def _run_with_progress_window(main_func):
 
                         pass
 
-                pbar['value'] = 100
+                if err is RUN_CANCELLED:
 
-                pct_var.set('100%')
+                    label_var.set('중단됨')
 
-                label_var.set('완료!')
+                else:
+
+                    pbar['value'] = 100
+
+                    pct_var.set('100%')
+
+                    label_var.set('완료!')
 
                 result[0] = text
 
                 result[1] = err
 
                 def _close():
+
+                    # 중단 확인 창이 떠 있으면 그 부모(진행 창)를 먼저 부수지 않는다 — 확인 창이 닫힌 뒤 닫는다.
+                    if asking[0]:
+
+                        root.after(200, _close)
+
+                        return
 
                     try:
 
@@ -1833,7 +2159,7 @@ def _run_with_progress_window(main_func):
 
                 pct_var.set(f'{pct}%')
 
-                if lbl:
+                if lbl and not cancelling[0]:
 
                     label_var.set(lbl)
 
@@ -1864,6 +2190,8 @@ def _run_with_progress_window(main_func):
         gc.unfreeze()
 
         gc.collect()
+
+        _arm_cancel(None)
 
     _progress_callback[0] = None
 
@@ -1900,7 +2228,8 @@ def _result_button(parent, name: str, text: str, command, width: int):
     return frame
 
 
-def _show_result_window(title: str, text: str, is_error: bool = False, log_text: str = None) -> None:
+def _show_result_window(title: str, text: str, is_error: bool = False) -> None:
+    """결과창. 로그 파일은 쓰지 않는다 — 실행 로그는 처리 시작 때 만든 RunLog 하나뿐이다(같은 실행에 파일 1개)."""
 
     import tkinter as tk
 
@@ -1910,43 +2239,13 @@ def _show_result_window(title: str, text: str, is_error: bool = False, log_text:
 
     import subprocess as _sp
 
-    from datetime import datetime as _dt
-
-
-
-    # 로그 저장 (성공/실패 여부와 무관하게 항상 저장 — 팝업에는 간결한 text만,
-
-    # 파일에는 log_text로 넘어온 전체 로그를 남긴다. log_text가 없으면 text를 그대로 저장)
-
     date_str = _last_date_str[0]
 
     output_path = _last_output_path[0]
 
-    if date_str:
-
-        log_dir = _log_dir_for(date_str, _last_output_key[0])
-
-        try:
-
-            log_dir.mkdir(parents=True, exist_ok=True)
-
-            ts = _dt.now().strftime('%H%M%S')
-
-            log_file = log_dir / f'{date_str}_{ts}.txt'
-
-            saved_text = log_text if log_text is not None else text
-
-            log_file.write_text(saved_text.strip(), encoding='utf-8')
-
-        except Exception:
-
-            pass
-
-
-
     if is_error:
 
-        # 전체 로그는 위에서 이미 파일로 저장했으므로, 화면에는 Windows 표준 오류 팝업만 띄운다.
+        # 전체 로그는 실행 로그 파일에 있으므로, 화면에는 Windows 표준 오류 팝업만 띄운다.
 
         root = tk.Tk()
 
