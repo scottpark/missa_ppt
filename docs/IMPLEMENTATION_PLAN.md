@@ -1,84 +1,69 @@
-# IMPLEMENTATION_PLAN — 현재 진행 작업
+# IMPLEMENTATION_PLAN
 
-> 임시/단기 문서. 작업이 끝나면 내용을 비우고(또는 `archive/`로 이동) 다음 작업으로 교체한다.
-> 이전 작업(복음 끝 안내문 제거, 2026-12-09)은 `archive/IMPLEMENTATION_PLAN_20261209_복음안내문.md`로 이동.
+## 진행 중: 화답송 제목·절 묶음 + 높이 조정 최대 줄간격 (2026-12-11)
 
-## 진행 중: PowerPoint 손상 검사 · 실행 로그 보존 · 실행 기록 OneDrive 보관 (2026-12-10)
+근거: `docs/SPECS/SPEC_성인미사.md` §2.4 화답송(제목·절 묶음)·입당송·복음환호송·영성체송 높이 조정(2026-12-11 승인).
+성인·청년 공통(청년도 같은 `update_화답송`·`_adjust_fit_if_needed` 경로를 지남, 2026-12-11 리더 확인).
+이전 계획: `docs/archive/IMPLEMENTATION_PLAN_20261210_실행기록손상검사.md`. 기준 커밋 `8121112`.
 
-- 명세: `SPECS/SPEC_실행기록_손상검사.md`(2026-12-10 승인), 구조: `ARCHITECTURE.md` §1.11(2026-12-10 승인).
-  설계 근거·실측: `_workspace/feature_실행기록_손상검사/01_architect_design.md`(맨 위 리더 메모가 본문보다 우선).
-- 경로: `mass-ppt-dev` 구조적 변경 파이프라인 — specialist TDD → ooxml-code-reviewer → 리더 code-review 게이트 →
-  regression-qa → 문서 동기화. 사용자 지시(2026-12-10)로 **이 PLAN은 사용자 리뷰 없이 바로 구현까지 진행**한다. 커밋은 하지 않는다.
-- 기준 커밋 `5f16860`(기록: `_workspace/feature_실행기록_손상검사/00_request.md`).
-- 공통 주의: PowerPoint COM은 사용자 인스턴스를 건드리지 않는다(규칙 29). COM 테스트 전후 `tasklist`로 POWERPNT.EXE 확인.
-  손상 표본은 `tmp_path`에서 합성하고 저장소에 손상 파일을 추가하지 않는다.
+**진행 방식(사용자 지시 2026-12-11)**: PLAN은 사용자 리뷰 없이 바로 구현. 경량 경로(ppt-ooxml-specialist TDD →
+ooxml-code-reviewer 독립 리뷰 **1회**). `mattpocock-skills:code-review` 게이트 없음, 전체 `pytest tests/` 없음
+(관련 선택 실행만). 커밋은 사용자에게 묻는다.
 
-### 단계별 체크리스트 (수직 슬라이스, 각 단계 red → green → refactor)
+- [x] 1. **화답송 제목 첫 콤마** — `missa_to_json.truncate_psalm_title`: `시편` 접두 조건 제거, 모든 제목을 첫 콤마 앞까지
+      (콤마 없으면 그대로). 인수: `루카 1,46ㄴ-48.49-50.53-54(◎ 이사 61,10ㄱ 참조)` → `루카 1`, `시편 23(22),1-3ㄱ` → `시편 23(22)`,
+      콤마 없음 → 원문. 기존 캐시 JSON(`output/20261213/missa_20261213.json`)은 재생성 시 다시 받아야 반영됨을 보고에 적는다
+      (output/은 건드리지 않는다).
+- [x] 2. **화답송 절 묶음** — `missa_content_updaters.update_화답송`의 절 분할(`content.split('\n')`): `○`·`◎`로 시작하지 않는
+      줄은 앞 절에 띄어쓰기 하나로 이어 붙인다. 인수: 20261213 화답송 content → 절 4개, 넷째 절 = `○ 굶주린 … 돌려보내셨네. 당신
+      자비를 … 돌보셨네. ◎`, 슬라이드 수 4장(이어지는 줄 단독 슬라이드 없음). 성인·청년 각각 1케이스. 넘침은 기존 COM 보정(규칙 28).
+- [x] 3. **높이 조정 최대 줄간격** — `_adjust_fit_if_needed`(입당송·복음환호송·영성체송 공통): 침범 시 템플릿 줄간격에서 0.1씩
+      낮추며 침범하지 않는 최대 줄간격(하한 1.0), 1.0에서도 침범하면 기존 글자 크기 축소. 판정은 COM 실측 우선(한계선 = 하단
+      전례문 줄 top, 화답송 넘침 보정과 같은 기준), COM 불가면 기존 추정치(`_FIT_HEIGHT_SAFETY_MARGIN`). 침범 안 하면 무변경.
+      인수: (a) 1.2에서 넘치고 1.1에서 맞는 본문 → 1.1(1.0 아님), (b) 1.0에서도 넘침 → 1.0+글자 축소(기존과 같음),
+      (c) 안 넘침 → 서식 불변, (d) 청년 템플릿 영성체송 1케이스. 로그 `[높이조정] 줄간격 → 배수 1.1 …`.
+- [x] 4. 독립 리뷰(ooxml-code-reviewer, 1회). 지적 반영 후 재리뷰 없음 — 리더가 반영 여부만 확인.
+      → 결과: 조건부 통과(차단 0), 중요 2건 반영 — ① 첫 콤마 제목 규칙을 화답송에만(`parse_section`, 입당송·영성체송은 `시편`일 때만),
+      ② 높이 조정 줄간격을 단락마다 자기 템플릿 값에서 0.1씩. 사소 1건(따로 떨어진 ◎ 줄) SPEC 문장대로 앞 절에 붙이도록 수정.
+      나머지 사소(글자 축소 전 run 일괄, sz 없을 때 반복 probe, spcPts, real 테스트 try/finally)는 후속 과제. 리더가 반영 확인.
+- [x] 5. 검증(리더): 관련 선택 실행(새 테스트 + `TestComVerify`·화답송·입당/영성체 관련 회귀 클래스), 20261213 성인·청년
+      실제 생성으로 1~3 확인(임시 폴더, 저장소 output/ 불변). 안정된 테스트 회귀 승격.
+      → 결과: 20261213 성인·청년 임시 폴더 생성 — 제목 `화 답 송   루카 1`, 넷째 절 한 단락(성인 4장·청년 3장), 영성체송 COM
+      344pt < 경계 378pt라 템플릿 1.6/40pt 유지, 구조 검증·손상 검사 통과. `test_psalmgroup_*`·`test_fitlnspc_*`를
+      `test_missa_regression.py` 끝으로 승격(전용 autouse 픽스처 `_pg_no_real_powerpoint`, 실측은 `test_fitlnspc_real_*`만).
+      회귀 `-k "psalmgroup or fitlnspc or d3_ or refrain or 화답송"` 62 passed 1 skipped, progression `-k "psalmfmt or nopsalm or
+      refrain"` 21 passed. `TestComVerify`는 ppt_com_verify를 바꾸지 않아 이번에 돌리지 않음.
+- [x] 6. 문서 동기화: SPEC_성인미사 §2.4 상태, 청년 SPEC 교차 참조(필요 시), ARCHITECTURE의 `_adjust_fit_if_needed` 서술,
+      module-notes. PLAN 체크.
+      → 결과: SPEC_성인미사 §2.4(제목 규칙 화답송 한정, 첫 ○ 이전 줄·따로 떨어진 ◎ 줄 처리, 단락별 줄간격), SPEC_청년_결과PPT
+      교차 참조 1줄, ARCHITECTURE §1.4(`_adjust_fit_if_needed`·`_measure_shape_bottom_emu`)·§2.1(절 묶음·제목), module-notes,
+      CLAUDE.md 규칙 28에 줄간격 단락별 문장 추가 + `ooxml-pitfalls-log.md` 경위. 저장소 옛 캐시 JSON의 화답송 제목은 재생성 시 반영.
 
-- [x] 1. **정적 구조 검사 + 서명 비교(순수)** — 행동 P1~P8 (선행: 없음)
-      결과(2026-12-10): `missa_sections`에 `slide_xml_parts`/`static_order_violations`/`slide_signature(s)`/`diff_signatures`/`check_pptx_integrity`/`IntegrityResult`. 프로그레션 12개 green.
-      인수: 표시 순서로 슬라이드 번호를 매기고, 순서 위반은 `warnings`(판정 불변), XML 파싱 실패만 `corrupt`, 서명 비교가
-      fill 소실·텍스트/도형 변화를 슬라이드 번호로 보고하고 run 병합은 무시한다.
-- [x] 2. **PowerPoint 왕복 + `check_pptx_integrity` 조립** — P9~P12 (선행: 1)
-      결과(2026-12-10): `ppt_com_verify.powerpoint_roundtrip`(helper 스레드, bytes 반환)·`roundtrip_supported`·예외 3종, `shutdown()` helper join, `_discard_app()` temp 문서 제외. 실 PowerPoint 포함 21개 green, 잔여 POWERPNT 없음.
-      인수: `%TEMP%` 사본으로 Open→SaveCopyAs→Close, 10초 넘으면 `timeout`, COM 불가/설정 꺼짐이면 정적 검사 포함 `skipped`,
-      손상 A 합성은 실제 PowerPoint로 `corrupt`+슬라이드 번호, 정상 결과는 `ok`·10초 이하, 우리 인스턴스만 정리·helper join.
-- [x] 3. **main 배선(GUI·CLI)** — P13·P14 (선행: 2)
-      결과(2026-12-10): main `[8.5] 손상 검사`(`_last_integrity`, 저장 직전 `_pending_output_path`), `_exit_if_integrity_corrupt`(CLI exit 1),
-      `_run_gui_mode` 손상 → 오류 결과창. `_y2m_stub_all_mass_calls`에 검사 스텁 추가(규칙 20). 프로그레션 11개 + 관련 64개 green.
-      인수: 결과 저장 직후 검사, 손상이면 결과 PPT 보존 + 결과창 오류("N번째 슬라이드 손상"/미특정), CLI exit 1.
-      timeout/skipped는 완료 + 로그 한 줄. warnings는 결과 그대로 + 결과창·로그에 "구조 위반 경고" 줄.
-- [x] 4. **실행 로그 세션(RunLog)** — P15~P18 (선행: 없음, 3과 병행 가능하나 같은 파일이라 순차)
-      결과(2026-12-10): `missa_gui.RunLog`/`_TeeStream`/`_begin_run_log`/`_end_run`, `_run_with_progress_window(main, run_log=)`,
-      `_show_result_window`의 로그 쓰기·`log_text` 인자 제거. 기존 `_run_gui_mode` 스텁 4곳 갱신(규칙 20). P18은 6단계에서. 7개 green.
-      인수: 진행 창 직전 파일 생성, write마다 flush, 강제 종료에도 그때까지 남음, `[종료]` 줄, 실행당 로그 파일 1개.
-- [x] 5. **진행 창 X 취소** — P19~P21 (선행: 4)
-      결과(2026-12-10): `UserCancelled(BaseException)`·`RUN_CANCELLED`·`_arm_cancel`/`request_cancel`/`_check_cancel`(tee write·`_report_progress`),
-      `_remove_partial_output`, 진행 창 `WM_DELETE_WINDOW` → askyesno. `_run_gui_mode` 취소 → `[종료] 사용자 중단`·미완성 삭제·결과창 없음. 7개 green.
-      인수: 확인 후 '예'면 협조적 중단(`UserCancelled`가 `except Exception`에 안 잡힘), 미완성 결과 PPT 삭제, 결과창 없음, '아니오'면 계속.
-- [x] 6. **실행 기록 OneDrive 보관** — P22~P26 (선행: 4)
-      결과(2026-12-10): `archive_folder_name`/`_read_onedrive_accounts`/`pick_onedrive_id`/`onedrive_account_id`/`_computer_name`/`archive_run_folder`,
-      `_end_run`이 종료 줄 → 미완성 삭제 → 보관 → `[보관]` 줄, 실패 시 결과창 경고 한 줄. 이 PC 실측 `wamoon@SCOTT-PC`. 14개 green.
-      Tk 진행 창 테스트 3개는 새 프로세스에서 실행(같은 프로세스 Tk 반복 생성 간헐 실패 — HEAD에서도 재현).
-      인수: `{루트}/{YYYY}/log/{출력폴더}_{ts}_{OneDrive아이디}@{컴퓨터}/`에 폴더 통째 복사(`~$*` 제외), ts는 로그 파일과 동일,
-      실패는 경고만(결과 불변), 완료/오류/취소 모든 경로에서 로그 → 보관 순서.
-- [x] 7. **회귀 맨 앞 테스트 R1** — 결과(2026-12-10): `--collect-only`로 `[sunday]`·`[weekday]`가 가장 먼저 수집됨 확인, 2 passed.
-      실측 중 helper가 Quit까지 끝낸 뒤 결과를 돌려줘 시간 초과가 나던 것을 "사본 읽은 즉시 전달, 정리는 백그라운드"로 고침. — `test_00_powerpoint_integrity`를 `tests/test_missa_regression.py` 최상단(MASS_CASES 바로 아래)에
-      함수 단위 parametrize로 추가. `corrupt`만 실패, warnings는 pytest 경고, COM 불가면 skip (선행: 2)
-- [x] 8. 독립 코드 리뷰(ooxml-code-reviewer, 최대 2회 왕복) (선행: 1~7) — 결과: 1차 수정 필요(중요 1: 일시적 COM 오류를 손상 판정) → 반영 → 2차 통과. `_workspace/…/02b_review_report.md`
-- [x] 9. code-review 게이트(`mattpocock-skills:code-review`, 기준 `git diff 5f16860` + 새 파일, 최대 2회 수정) (선행: 8) — 결과: 1회 수정(미특정 보고 SPEC 복귀, 규칙 19·20) 후 통과. `02c_code_review_gate.md`
-- [x] 10. 회귀 검증(regression-qa): 경계면 검증, 관련 선택 실행 → 전체 `pytest tests/` 1회, 프로그레션 → 회귀 승격 (선행: 9) — 결과: 경계면 4건 통과, 선택 실행 82 passed. **전체 pytest는 사용자 지시로 생략(2026-12-10).** 승격: `tests/test_missa_integrity_runlog.py`
-- [x] 11. 실측 확인(리더): 20260712 GUI 아닌 경로로 생성 + 검사 시간, 손상 A 합성 판정 결과를 보고에 포함 (선행: 10) — 결과(2026-12-10): CLI 생성 32.7초 중 8.5단계 검사 2.2초 통과, 단독 검사(PowerPoint 미실행) 4.8초 ok, 손상 A·B 합성(슬라이드 42) 각각 5.9·5.8초에 `corrupt [42]`
-- [x] 12. 문서 동기화: SPEC·ARCHITECTURE·`SPEC_공통_실행환경.md` §1.3(로그)·§1.9(복사), 운영자 안내서 2종(자동 보관·X 중단),
-      `CLAUDE.md` 함정 규칙 추가 후보(OneDrive 경로를 PowerPoint가 클라우드 문서로 엶, helper 참조가 남아 좀비 PowerPoint,
-      python-pptx 파트 이름 재번호), `ooxml-pitfalls-log.md` 규칙 30 서술 정정, PRD 우선순위 '완료' (선행: 11)
-      결과(2026-12-10, docs-sync): SPEC 상태 '구현 완료' + §6 구현 확정 세부 규칙(CLI exit 1, 읽을 수 없는 파일, 일시 COM 오류 재시도→skipped,
-      미특정+경고 줄, 로그 생성 실패 경고, 로그 끝 줄 순서, 중단 지연, 작업표시줄 표시). ARCHITECTURE §1.11 구현 반영(bytes 반환·백그라운드 정리·
-      Quit 조건·keepalive·예외 분류·의존 방향 sections→ppt_com_verify/gui 지연 import·출력 폴더 예외) + §1.9 함수 목록 + §2.6 교차 참조.
-      `SPEC_공통_실행환경.md` §1.3·§1.8·§1.9, 운영자 안내서 2종('중단하기 · 손상 검사' 절, 자동 보관 위치, 부록 D), CLAUDE.md 규칙 32~34 +
-      모듈 요약·tests 목록, `ooxml-pitfalls-log.md` 규칙 30 정정 + 새 절 3개, module-notes 4개 모듈 절, PRD '완료'.
-      heredoc 백슬래시 축소는 OOXML 함정·하네스 구조 변경이 아니라 기록하지 않음(필요하면 harness 스킬로 specialist 에이전트 지침에 반영).
+### 추가(2026-12-11, 같은 커밋 단위): 대체 후렴 제거 + ○ 단락 글자 축소
+근거: SPEC_성인미사 §2.4 대체 후렴·서식 원칙·높이 조정(2026-12-11 승인). 성인·청년 공통. 진행 방식은 위와 같다(리뷰 1회, 전체 테스트 없음).
 
-### 테스트 대상 행동 (seam 확정 — 구현 중 다시 묻지 않는다)
+- [x] 7. **대체 후렴 제거** — `update_화답송`: 첫 `○` 이전에서 `또는` 줄을 만나면 그 줄과 첫 `○` 전까지의 줄을 버린다.
+      인수: 20261102 화답송 content → 모든 장의 ◎ 단락 = `◎	주님은 나의 빛, 나의 구원이시다.`(`또는` 없음), 장 수 4(성인·청년),
+      후렴 슬라이드(성인)도 같은 후렴. `또는` 없는 content는 기존과 같음.
+- [x] 8. **화답송 글자 축소: ○ 라벨·본문 같은 크기** — 화답송 넘침 보정의 글자 축소 단계에서 ○ 단락의 라벨 run과 본문 run을
+      같은 크기로 1pt씩(하한 16pt). ◎ 단락 크기 불변, run 개수·경계 유지. 인수: 줄간격 1.0에서도 넘치는 절 → ○ 단락 모든 run 크기
+      동일(<32pt), ◎ 단락 37pt 유지.
+- [x] 9. **복음환호송 글자 축소: ○ 단락만** — `_adjust_fit_if_needed`의 글자 축소 단계: 도형에 `○` 단락이 있으면 그 단락들의 run만
+      같은 크기로 줄이고 ◎ 단락은 불변, 없으면 기존처럼 전 run. 인수: 성인 복음환호송 긴 ○ → ◎ 36pt 유지, ○ run 동일 크기 축소;
+      청년 복음환호송(○만) 축소; 입당송·영성체송 기존 동작 불변.
+- [x] 10. 독립 리뷰(ooxml-code-reviewer 1회) → 리더 반영 확인 → 관련 선택 실행·승격 → 문서 동기화(CLAUDE.md 규칙 28 문구에
+      '글자 축소 단계는 ○ 라벨·본문 같은 크기' 예외, ARCHITECTURE, module-notes, pitfalls-log).
+      → 결과: 리뷰 차단 0·중요 0·사소 5. 사소 1(크기 미상으로 축소를 건너뛸 때 로그가 ◎ 크기를 축소 결과처럼 적던 것) 리더가 수정.
+      나머지(run 1개 ○ 단락 분기, endParaRPr sz 잔존, update→축소 통합 테스트)는 후속 과제. `test_altrefrain_*`·복음환호송/입당송
+      `test_shrinkcircle_*`를 회귀(`test_psalmgroup_altrefrain_*`·`test_fitlnspc_shrinkcircle_*`)로 승격, 화답송 축소 테스트는
+      `_psalmfmt_*` 헬퍼 때문에 progression에 둠. 선택 실행 79 passed 1 skipped(수정 후 44 passed). 문서 반영 완료.
 
-seam: [P]=순수/파일 I/O, [C]=PowerPoint COM(없으면 skip), [G]=Tk(헤드리스 가능 범위). 프로그레션 테스트는
-`tests/test_missa_progression.py`. 표의 상세는 설계서 §6과 같고, 아래는 사용자 결정(2026-12-10)에 따라 바뀐 부분만 다시 적는다.
-
+### 테스트 대상 행동 (seam 확정)
 | # | 행동 | seam |
 |---|---|---|
-| P1 | 슬라이드 XML 파트를 zip 이름이 아닌 표시 순서로 돌려준다 | P |
-| P2 | 정상 생성 PPT의 정적 검사: 위반 0 | P |
-| P3 | rPr fill이 effectLst 뒤(손상 A 합성) → 그 슬라이드 번호의 **경고**, status는 정적 단계만으로 `corrupt`가 되지 않음 | P |
-| P4 | `<a:p>` endParaRPr 뒤 run(손상 B 합성) → 그 슬라이드 번호의 **경고** | P |
-| P5 | 슬라이드 XML 비정형 → `corrupt` + 번호, roundtrip 호출 0 | P |
-| P6~P8 | 서명 비교: run 병합 무시 / fill 소실 감지 / 텍스트·도형 수 변화 감지, 슬라이드 수 다르면 미특정 | P |
-| P9 | 조립: roundtrip 예외 → `corrupt`(미특정), 시간 초과 → `timeout`, COM 불가·설정 꺼짐 → `skipped`(정적 검사도 실행 안 함) | P |
-| P10 | 정상 결과 PPT 실제 검사 → `ok`, 10초 이하 | C |
-| P11 | 손상 A 합성 실제 검사 → `corrupt`, 슬라이드 번호 일치(서명 비교로) + 같은 번호의 경고 | C |
-| P12 | 우리 인스턴스만 정리, temp 문서는 사용자 문서로 안 셈, shutdown이 helper join | C+P |
-| P13 | main: 손상 → 결과 PPT 보존·상태 기록·로그 문구, warnings → 결과 불변 + 경고 줄 | P |
-| P14 | CLI: corrupt → exit 1, timeout/skipped/warnings만 → exit 0 + 로그 한 줄 | P |
-| P15~P18 | RunLog: 즉시 생성·flush / 강제 종료 내성(subprocess kill) / `[종료]` 줄·파일 1개 / ts 공유 | P |
-| P19~P21 | 취소: BaseException 전파·1회만 / 미완성 결과만 삭제 / X → 확인 → 취소·계속 | P, G |
-| P22~P26 | 보관: 폴더 이름 정규화 / OneDrive 아이디 규칙 / 통째 복사·`~$` 제외·두 번이면 2개 / 실패는 경고만 / 모든 종료 경로에서 로그→보관 | P |
-| R1 | 회귀 맨 앞: MASS_CASES 결과 → `corrupt` 아님, 실패 메시지에 케이스 id·슬라이드 번호, COM 불가 skip | C |
+| T1 | `truncate_psalm_title` 시편·찬가·콤마 없음 | 순수 함수 |
+| T2 | 화답송 content(이어지는 줄 포함) → 슬라이드별 ○ 단락 텍스트·장 수 (성인·청년 템플릿) | python-pptx 파일 |
+| T3 | `_adjust_fit_if_needed` 줄간격 선택: 실측 함수 주입(가짜 측정)으로 1.1 선택/1.0+축소/무변경 | 측정 함수 주입 |
+| T4 | 실제 COM으로 영성체송 긴 본문(성인·청년 템플릿) → 하단 줄 침범 없음, 줄간격 ≥ 1.0 | COM(없으면 skip) |
+| T5 | 대체 후렴 content → 슬라이드 ◎ 단락·장 수(성인·청년, 후렴 슬라이드) | python-pptx 파일 |
+| T6 | 화답송·복음환호송 글자 축소 run 크기(가짜 측정 주입) | 측정 함수 주입 |

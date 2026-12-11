@@ -53,11 +53,11 @@ def fetch_html(date_str: str, liturgy: str = None) -> str:
 
 
 def truncate_psalm_title(title: str) -> str:
-    """시편으로 시작하는 title은 첫 번째 콤마 앞까지만 반환."""
-    if title.startswith("시편"):
-        comma_idx = title.find(",")
-        if comma_idx != -1:
-            return title[:comma_idx].strip()
+    """화답송 title을 첫 번째 콤마 앞까지만 반환(콤마가 없으면 그대로)."""
+    # 시편만이 아니라 성경 찬가(루카 1, 이사 12 등)도 화답송 제목이 된다 — 접두로 거르면 찬가 제목이 통째로 들어간다.
+    comma_idx = title.find(",")
+    if comma_idx != -1:
+        return title[:comma_idx].strip()
     return title
 
 
@@ -181,7 +181,8 @@ def parse_section(soup, section_name: str):
     chapter_verse = None
     if title_from_h4:
         title = title_from_h4
-        if section_name in PSALM_SECTIONS:
+        # 첫 콤마 규칙은 화답송 제목만(SPEC §2.4) — 입당송·영성체송의 비시편 출처(예: 마태 16,24 참조)는 그대로 둔다.
+        if section_name == "화답송" or (section_name in PSALM_SECTIONS and title.startswith("시편")):
             title = truncate_psalm_title(title)
     else:
         # Readings and Gospel: use full "말씀입니다." text from HTML

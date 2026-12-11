@@ -277,7 +277,26 @@ def update_화답송(prs, json_data: dict, sections: dict) -> bool:
     cur_total = cur_end - start
     text_tmpl = start + 1 if cur_total > 1 else start
 
-    segments = [s.strip() for s in content.split('\n') if s.strip()]
+    segments = []
+    skipping_alt_refrain = False
+    for line in (s.strip() for s in content.split('\n')):
+        if not line:
+            continue
+        # 첫 ○ 앞의 '또는'은 대체 후렴 표지다(20261102 위령의 날) — 둘 다 붙이면 모든 장 ◎ 단락이 두 후렴을 이어
+        # 붙인 긴 문장이 된다. 첫 후렴만 쓴다(SPEC §2.4). 절 안의 '또는'은 원문 그대로 앞 절에 붙는다.
+        if line.startswith('○'):
+            skipping_alt_refrain = False
+        elif skipping_alt_refrain:
+            continue
+        elif line == '또는' and segments and not any(s.startswith('○') for s in segments):
+            skipping_alt_refrain = True
+            continue
+        # 절은 ○ 줄부터 다음 ○ 줄 직전까지다(SPEC §2.4). 원문은 한 절을 여러 줄로 나누거나 끝의 ◎를 따로 두기도
+        # 한다 — ○가 아닌 줄을 새 segment로 두면 그 줄만 단독 슬라이드가 된다. 첫 ○ 이전 줄은 후렴에 붙는다.
+        if segments and not line.startswith('○'):
+            segments[-1] += ' ' + line
+        else:
+            segments.append(line)
     if not segments:
         return False
     refrain_raw = segments[0]   # ◎ 후렴
@@ -358,7 +377,7 @@ def insert_화답송_refrain_slide(prs, sections: dict) -> bool:
 # 화답송 넘침 보정 (2026-11-18)
 #
 # 템플릿 서식(◎ 37pt / ○ 라벨 30pt + 본문 32pt, ○ 줄간격 1.1)이 정답이다. 본문이 박스 아래 경계(전례문 줄)나
-# 슬라이드 아래로 나갈 때만 ○ 단락을 줄이고, 순서는 줄간격 1.0 → ○ 본문 글자 1pt씩 축소(하한 16pt)다.
+# 슬라이드 아래로 나갈 때만 ○ 단락을 줄이고, 순서는 줄간격 1.0 → ○ 라벨·본문 같은 크기로 1pt씩 축소(하한 16pt)다.
 # 옛 `_adjust_fit_if_needed`는 (1) 추정에 단락 간격(spcAft 42+18pt)을 빼먹어 넘침을 놓치고 (2) 전 run을
 # 첫 run 크기-1(=36pt)로 덮어써 ○ 30/32pt를 오히려 키웠다 — 그래서 화답송에는 쓰지 않는다.
 
@@ -393,11 +412,16 @@ def _psalm_body_size_pt(verse_p):
     return min(sizes) if sizes else None
 
 
-def _psalm_set_body_size_pt(verse_p, pt: int):
-    for r in _psalm_body_runs(verse_p):
+def _set_para_all_run_size_pt(para, pt: int):
+    """○ 단락의 라벨·탭·본문 run을 모두 같은 크기로(SPEC §2.4, 2026-12-11) — run 개수·경계는 그대로 둔다.
+    라벨만 템플릿 크기(30pt)로 남기면 본문이 16pt까지 줄 때 라벨이 본문보다 훨씬 커 보인다."""
+    for r in para._p.findall(qn('a:r')):
         rPr = r.find(qn('a:rPr'))
-        if rPr is not None:
-            rPr.set('sz', str(int(pt * 100)))
+        if rPr is None:
+            # rPr는 a:r의 첫 자식이어야 한다(스키마 순서, 규칙 2).
+            rPr = pptx_parse_xml('<a:rPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" lang="ko-KR"/>')
+            r.insert(0, rPr)
+        rPr.set('sz', str(int(pt * 100)))
 
 
 def _set_para_line_spacing(para, spc_pct: int):
@@ -425,7 +449,16 @@ class _NoSuchError(Exception):
 
 
 def _measure_화답송_bottom_emu(prs, slide, shape):
-    """◎/○ 본문 도형의 텍스트 하단(EMU)과 출처를 (bottom, source)로 돌려준다.
+    return _measure_shape_bottom_emu(prs, slide, shape, '화답송')
+
+
+def _measure_fit_bottom_emu(prs, slide, shape):
+    """입당송·복음환호송·영성체송 본문 도형의 텍스트 하단 — 화답송 넘침 보정과 같은 실측 경로."""
+    return _measure_shape_bottom_emu(prs, slide, shape, '높이조정')
+
+
+def _measure_shape_bottom_emu(prs, slide, shape, label):
+    """본문 도형의 텍스트 하단(EMU)과 출처를 (bottom, source)로 돌려준다.
 
     source는 'com'(PowerPoint 실측) 또는 'unmeasured'(bottom=None). 추정 폴백은 없다 — Pillow류 추정은
     과대·과소 양방향으로 틀려 멀쩡한 슬라이드를 줄이거나 넘침을 놓친다. COM 전체가 안 되면 reading_layout과
@@ -447,7 +480,7 @@ def _measure_화답송_bottom_emu(prs, slide, shape):
     try:
         probe_path, _idx = rl._build_com_probe_pptx(prs, slide)
     except Exception as e:   # 이 슬라이드만의 문제 — 전역 비활성화하지 않는다
-        print(f'  [경고] 화답송 COM probe 생성 실패({e}) — 이 슬라이드는 넘침 미검증입니다.')
+        print(f'  [경고] {label} COM probe 생성 실패({e}) — 이 슬라이드는 넘침 미검증입니다.')
         return None, 'unmeasured'
     # 후렴이 '◎ '로 시작하지 않는 입력도 있으므로 도형 자신의 첫 단락 텍스트로 probe에서 찾는다.
     first_para = shape.text_frame.paragraphs[0].text
@@ -456,18 +489,19 @@ def _measure_화답송_bottom_emu(prs, slide, shape):
         m = com.measure_text_bottom_pt(str(probe_path), prefix)
     except getattr(com, 'ComShapeNotFound', _NoSuchError):
         idx = list(prs.slides).index(slide) + 1
-        print(f'  [경고] 화답송 슬라이드 {idx}: COM probe에서 본문 도형을 찾지 못해 넘침 미검증입니다.')
+        print(f'  [경고] {label} 슬라이드 {idx}: COM probe에서 본문 도형을 찾지 못해 넘침 미검증입니다.')
         return None, 'unmeasured'
     except com.ComVerificationUnavailable as e:
         rl._COM_DISABLED[0] = True
-        print(f'  [경고] PowerPoint COM 화답송 실측 실패({e}) — 이후 화답송은 넘침 미검증입니다.')
+        print(f'  [경고] PowerPoint COM {label} 실측 실패({e}) — 이후 화답송은 넘침 미검증, '
+              f'입당송·복음환호송·영성체송은 추정으로 판정합니다.')
         return None, 'unmeasured'
     return int(m * 12700), 'com'
 
 
 def _fit_화답송_verse_to_slide(prs, slide, shape):
-    """화답송 ◎/○ 본문이 아래 경계·슬라이드 높이를 넘으면 ○ 단락만 줄인다(순서: 줄간격 1.0 → ○ 본문 1pt씩, 하한
-    16pt). ◎ 단락과 ○ 라벨은 건드리지 않는다. 실측(COM)이 안 되면 서식을 그대로 두고 경고만 한다. 마지막
+    """화답송 ◎/○ 본문이 아래 경계·슬라이드 높이를 넘으면 ○ 단락만 줄인다(순서: 줄간격 1.0 → ○ 라벨·본문을
+    본문 크기에 맞춰 함께 1pt씩, 하한 16pt). ◎ 단락은 건드리지 않는다. 실측(COM)이 안 되면 서식을 그대로 두고 경고만 한다. 마지막
     측정이 그대로 생성 직후 검증이다 — 그래도 넘치면 경고한다."""
     limit = min(_find_last_row_top(slide, prs), prs.slide_height)
     verse_p = _psalm_verse_para(shape)
@@ -487,7 +521,7 @@ def _fit_화답송_verse_to_slide(prs, slide, shape):
             size = int(size)
             while bottom is not None and bottom > limit and size > _PSALM_BODY_MIN_PT:
                 size -= 1
-                _psalm_set_body_size_pt(verse_p, size)
+                _set_para_all_run_size_pt(verse_p, size)
                 bottom, src = _measure_화답송_bottom_emu(prs, slide, shape)
         if bottom is not None:
             cur = _psalm_body_size_pt(verse_p)
@@ -954,75 +988,113 @@ def _estimate_text_lines(text: str, font_size_emu: int, box_width_emu: int) -> i
 _FIT_HEIGHT_SAFETY_MARGIN = 1.15
 
 
-def _adjust_fit_if_needed(slide, content_shape, prs):
+def _fmt_spc(spc_pct):
+    s = f'{spc_pct / 100000:.2f}'.rstrip('0')
+    return s + '0' if s.endswith('.') else s
 
-    """텍스트가 전례문 줄 또는 슬라이드 마스터 텍스트와 겹치면 자동 조정.
 
-    (a) 줄간격을 배수 1.0으로 변경하고 검증.
+def _fmt_spcs(values):
+    """단락별 줄간격 표시 — 단락이 하나면 '1.1', 여럿이면 '1.0/1.1/1.1'(지정 없는 단락은 '-')."""
+    return '/'.join('-' if v is None else _fmt_spc(v) for v in values) or '-'
 
-    (b) 그래도 겹치면 폰트 크기를 단계적으로 축소.
 
-    안전 마진(_FIT_HEIGHT_SAFETY_MARGIN)을 추정 높이에 곱해 비교한다 — 이 도형은
-    <a:spAutoFit/>(텍스트에 맞춰 도형이 늘어남)이 걸려 있어, 추정이 실제보다 조금이라도
-    작으면 실제 PowerPoint에서는 도형이 경계를 넘어 자란다(D3).
+def _para_line_spacing_pct(para):
+    """단락 자신의 줄간격(spcPct). 지정이 없거나 spcPts(절대값)이면 None."""
+    pPr = para._p.find(qn('a:pPr'))
+    el = None if pPr is None else pPr.find(qn('a:lnSpc') + '/' + qn('a:spcPct'))
+    return None if el is None else int(el.get('val', '100000'))
 
-    """
 
-    boundary = _find_last_row_top(slide, prs)
-
-    available = boundary - content_shape.top
-
-    if available <= 0:
-
-        return
-
-    font_emu = _shape_first_run_font_size_emu(content_shape)
-
-    spc_pct = _shape_first_para_line_spacing_pct(content_shape)
-
-    text = content_shape.text_frame.text
-
-    box_w = content_shape.width
-
-    font_pt = font_emu / 12700
-
-    num_lines = _estimate_text_lines(text, font_emu, box_w)
-
+def _fit_bottom_emu(prs, slide, shape, spc_pct, font_pt):
+    """현재 서식의 본문 하단(EMU)과 출처. COM 실측이 안 되면 기존 추정(안전 마진 포함)으로 계산한다 —
+    spc_pct·font_pt는 추정에만 쓰인다(실측은 도형에 이미 반영된 서식을 그대로 잰다)."""
+    bottom, src = _measure_fit_bottom_emu(prs, slide, shape)
+    if bottom is not None:
+        return bottom, src
+    num_lines = _estimate_text_lines(shape.text_frame.text, int(font_pt * 12700), shape.width)
     est_h = int(num_lines * font_pt * (spc_pct / 100000) * 12700 * _FIT_HEIGHT_SAFETY_MARGIN)
+    return shape.top + est_h, 'estimate'
 
-    if est_h <= available:
 
+def _adjust_fit_if_needed(slide, content_shape, prs):
+    """본문이 하단 전례문 줄을 침범하면 (a) 템플릿 줄간격에서 0.1씩 낮추며 침범하지 않는 가장 큰 줄간격(하한 1.0),
+    (b) 1.0에서도 침범하면 글자 크기를 1pt씩(하한 16pt) 줄인다 — ○ 절 단락이 있으면(복음환호송) 그 단락들의 run만
+    같은 크기로, 없으면(입당송·영성체송) 전 run. 침범하지 않으면 아무것도 바꾸지 않는다.
+
+    판정은 화답송 넘침 보정과 같은 PowerPoint 실측·같은 한계선(전례문 줄 top)이고, 실측이 안 되면 추정에
+    _FIT_HEIGHT_SAFETY_MARGIN을 곱해 비교한다 — 이 도형은 <a:spAutoFit/>이라 추정이 조금이라도 작으면 실제로는
+    도형이 경계를 넘어 자란다(D3).
+    """
+    limit = _find_last_row_top(slide, prs)
+    if limit - content_shape.top <= 0:
+        return
+    font_pt = _shape_first_run_font_size_emu(content_shape) / 12700
+    paras = content_shape.text_frame.paragraphs
+    # 단락마다 템플릿 줄간격이 다르다(성인 복음환호송 ◎1.1/○1.2/◎1.2) — 첫 단락 값 하나로 전부 덮으면 ○가 한 번에
+    # 1.2→1.0으로 떨어진다. 각 단락이 자기 값에서 0.1씩 내려가고, 지정이 없거나 이미 1.0 이하인 단락은 두지 않는다
+    # (1.0으로 "올리면" 오히려 길어진다).
+    tmpl = [_para_line_spacing_pct(p) for p in paras]
+    cur = list(tmpl)
+
+    def est_spc():
+        return max([v for v in cur if v is not None] or [100000])
+
+    bottom, src = _fit_bottom_emu(prs, slide, content_shape, est_spc(), font_pt)
+    if bottom <= limit:
         return
 
-    # (a) 줄간격을 배수 1.0으로 변경
+    step = 0
+    while any(v is not None and v > 100000 for v in cur):
+        step += 1
+        for i, (p, t) in enumerate(zip(paras, tmpl)):
+            if t is not None and t > 100000:
+                cur[i] = max(t - 10000 * step, 100000)
+                _set_para_line_spacing(p, cur[i])
+        bottom, src = _fit_bottom_emu(prs, slide, content_shape, est_spc(), font_pt)
+        if bottom <= limit:
+            print(f'    [높이조정] 줄간격 → 배수 {_fmt_spcs(cur)} '
+                  f'(하단 {bottom / 12700:.0f}pt, 경계 {limit / 12700:.0f}pt, {src})')
+            return
 
-    _set_shape_all_para_line_spacing(content_shape, 100000)
+    # 복음환호송(◎ 알렐루야 / ○ 절)은 ○ 절 단락만 줄인다 — 전 run을 첫 run(◎ 36pt) 기준으로 덮으면 ○ 32pt가 오히려
+    # 커지고 ◎ 후렴까지 작아진다(SPEC §2.4, 화답송과 같은 원칙). ○ 단락이 없는 입당송·영성체송은 전 run.
+    circle_paras = [p for p in paras if p.text.lstrip().startswith('○')]
+    if circle_paras:
+        sizes = [_psalm_body_size_pt(p) for p in circle_paras]
+        if any(s is None for s in sizes):
+            # 상속 크기를 모르는데 값을 정하면 오히려 키울 수 있다(화답송 넘침 보정과 같은 처리).
+            print('  [경고] ○ 절 글자 크기가 명시돼 있지 않아 크기를 줄이지 않습니다(줄간격만 적용).')
+            shrinkable = False
+        else:
+            font_pt = int(min(sizes))
+            shrinkable = True
 
-    est_h = int(num_lines * font_pt * 12700 * _FIT_HEIGHT_SAFETY_MARGIN)
+        def shrink_to(pt):
+            for p in circle_paras:
+                _set_para_all_run_size_pt(p, pt)
+    else:
+        shrinkable = True
 
-    if est_h <= available:
+        def shrink_to(pt):
+            _set_shape_all_run_font_size(content_shape, pt)
 
-        print(f'    [높이조정] 줄간격 → 배수 1.0 (줄수={num_lines}, 추정={est_h//12700:.0f}pt)')
-
-        return
-
-    # (b) 폰트 크기 단계적 축소
-
-    while font_pt > 16:
-
+    while shrinkable and font_pt > 16:
         font_pt -= 1
-
-        num_lines = _estimate_text_lines(text, int(font_pt * 12700), box_w)
-
-        est_h = int(num_lines * font_pt * 12700 * _FIT_HEIGHT_SAFETY_MARGIN)
-
-        if est_h <= available:
-
+        shrink_to(font_pt)
+        bottom, src = _fit_bottom_emu(prs, slide, content_shape, est_spc(), font_pt)
+        if bottom <= limit:
             break
-
-    _set_shape_all_run_font_size(content_shape, font_pt)
-
-    print(f'    [높이조정] 줄간격 1.0 + 폰트 {font_pt:.0f}pt (줄수={num_lines}, 추정={est_h//12700:.0f}pt)')
+    if not shrinkable:
+        # 크기를 모르는 ○ 단락은 줄이지 않았다 — 남은 font_pt(◎ 첫 run 크기)를 축소 결과처럼 적지 않는다.
+        if bottom > limit:
+            idx = list(prs.slides).index(slide) + 1
+            print(f'  [경고] 슬라이드 {idx}: 줄간격 1.0에서도 본문이 전례문 줄을 침범합니다(글자 크기 미변경) — 직접 확인이 필요합니다.')
+        return
+    print(f'    [높이조정] 줄간격 {_fmt_spcs(cur)} + {"○ " if circle_paras else ""}폰트 {font_pt:.0f}pt '
+          f'(하단 {bottom / 12700:.0f}pt, 경계 {limit / 12700:.0f}pt, {src})')
+    if bottom > limit:
+        idx = list(prs.slides).index(slide) + 1
+        print(f'  [경고] 슬라이드 {idx}: 글자를 {font_pt:.0f}pt까지 줄여도 본문이 전례문 줄을 침범합니다 — 직접 확인이 필요합니다.')
 
 
 

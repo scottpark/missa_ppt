@@ -93,9 +93,24 @@ adult 경로는 4개 값 전부 `is_calendar_sunday`(또는 부정)로만 정의
   ending_shapes()`(1줄 높이를 `_content_line_height_emu()`로 폰트 실측, 역산 금지),
   `_move_ending_shape_to_next_slide()`(한 슬라이드에 안 들어가면 통째로 이동).
 - 안전 마진 상수: `_RENDER_WIDTH_CALIBRATION=1.03`(한글, Pillow 커닝 미지원 보정),
-  `_FIT_HEIGHT_SAFETY_MARGIN=1.15`(화답송/복음환호송/영성체송 공용 `_adjust_fit_if_needed()`가
-  쓰는 값, 아래 "Pillow 줄 높이 14~18% 과소" 실측치 재사용). 검증된 계수만 재사용하고 새 임의
+  `_FIT_HEIGHT_SAFETY_MARGIN=1.15`(입당송/복음환호송/영성체송 공용 `_adjust_fit_if_needed()`가 COM을 쓸 수
+  없을 때의 추정에 곱하는 값, 아래 "Pillow 줄 높이 14~18% 과소" 실측치 재사용). 검증된 계수만 재사용하고 새 임의
   값을 발명하지 않는다(CLAUDE.md "여러 곳에서 재사용하는 fit-보정 함수..." 원칙).
+- **본문 높이 조정(2026-12-11)**: `_adjust_fit_if_needed(slide, shape, prs)`(입당송·복음환호송·영성체송, 성인·청년 공통).
+  한계선은 `_find_last_row_top()`(하단 전례문 줄 top). 하단은 `_fit_bottom_emu()`가 재는데, `_measure_fit_bottom_emu()`
+  (PowerPoint 실측)가 None이면 기존 추정(`_estimate_text_lines` × 줄간격 × `_FIT_HEIGHT_SAFETY_MARGIN`, 줄간격은 단락 값 중 최댓값)
+  으로 대신한다. 침범하면 단락마다 자기 템플릿 spcPct(`_para_line_spacing_pct`)에서 단계당 0.1씩 내린 값을
+  `_set_para_line_spacing()`으로 넣고(하한 1.0, 1.0 이하·미지정 단락은 불변) 매 단계 다시 잰다. 모든 단락이 1.0이어도
+  침범하면 글자 크기를 1pt씩(하한 16pt) 줄이고, 하한에서도 침범하면 경고한다. 침범하지 않으면 무변경. 글자 축소 대상은
+  도형에 `○` 단락이 있으면(복음환호송) **○ 단락의 run만**(라벨·본문을 같은 크기로), 없으면(입당송·영성체송) 전 run이다 —
+  ◎ 후렴 단락은 크기를 두고 run은 합치지 않는다(2026-12-11 변경).
+- **화답송 넘침 보정의 글자 축소(2026-12-11 변경)**: ○ 단락 줄간격 1.0 이후 ○ 단락의 라벨 run과 본문 run을 **같은 크기**로
+  맞춰 1pt씩 줄인다(이전: 본문 run만). ◎ 단락은 불변, run 경계(라벨/탭/본문)는 유지(규칙 28·31).
+- **COM 하단 실측 공용 경로**: `_measure_shape_bottom_emu(prs, slide, shape, label)` — `_build_com_probe_pptx()`로 단일
+  슬라이드 probe를 만들고 `ppt_com_verify.measure_text_bottom_pt()`로 도형 첫 단락 앞 6자를 찾아 텍스트 하단을 잰다.
+  (bottom, 'com') 또는 (None, 'unmeasured'). COM 전체 장애만 `_COM_DISABLED` 전역 스위치를 켜고, probe 생성 실패·도형
+  못 찾음은 그 슬라이드만 미측정. 래퍼 `_measure_화답송_bottom_emu`(화답송 넘침 보정)·`_measure_fit_bottom_emu`(높이 조정)가
+  테스트 주입 지점이다.
 
 ## 1.5 슬라이드 복사·서식 보존 유틸 (`missa_ooxml_utils.py`)
 
@@ -300,7 +315,11 @@ python-pptx, lxml, Pillow, numpy(화답송 악보 사진 배열 연산), pywin32
 
 ## 2.1 화답송 — `update_화답송(prs, json_data, sections)` (2026-11-17 악보 폐지)
 
-주일·평일 구분 없이 **텍스트 슬라이드만** 만든다(`needed = len(verses)`). 참조 PPT의 화답송 템플릿(악보 없는
+주일·평일 구분 없이 **텍스트 슬라이드만** 만든다(`needed = len(verses)`). content는 줄 단위로 나누되 첫 줄 이후
+`○`로 시작하지 않는 줄은 앞 segment에 띄어쓰기 하나로 이어 붙인다(첫 segment = 후렴, 나머지 = 절, 2026-12-11). 단, 첫 `○` 이전의
+`또는` 줄과 그 뒤 대체 후렴 줄은 버린다(첫 후렴만, 2026-12-11) — 후렴 슬라이드는 첫 화답송 장을 복제하므로 따로 처리하지 않는다.
+제목은 `missa_to_json.parse_section()`이 화답송에만 `truncate_psalm_title()`(첫 콤마 앞)을 적용한다(입당송·영성체송은
+`시편`으로 시작할 때만). 참조 PPT의 화답송 템플릿(악보 없는
 구조)을 `insert_slide_copy()`로 복제하고 후렴(◎)도 표시한다. `화답송_pptx_path`·`화답송_img_path`·`is_sunday`
 매개변수와 악보 슬라이드 교대 배치·`copy_slide_from_prs` 악보 복사 분기는 제거됐다. 호출부(`missa_to_ppt.py`)의
 `--화답송` 인자·`화답송 악보*.pptx` 자동 탐색·사진 입력도 제거. `missa_psalm_score_image.py`·

@@ -3087,7 +3087,9 @@ def test_d3_영성체송_youth_triggers_line_spacing_reduction_for_near_miss_ove
         if sh.has_text_frame and '누구든지' in sh.text_frame.text
     )
     spc_pct = cu_d._shape_first_para_line_spacing_pct(shape)
-    assert spc_pct == 100000, spc_pct  # 줄간격이 100%로 축소돼야 한다(템플릿 원본은 160%)
+    # 2026-12-11 SPEC 변경: 1.0으로 바로 내리지 않고 템플릿 1.6에서 0.1씩 내려 들어가는 가장 큰 값을 쓴다
+    # (실측 1.4, COM 불가 시 추정값) — 여기서는 "줄간격 단계에서 잡혔다"만 고정한다.
+    assert 100000 <= spc_pct < 160000 and spc_pct % 10000 == 0, spc_pct
 
     font_emu = cu_d._shape_first_run_font_size_emu(shape)
     assert font_emu == int(40 * 12700), font_emu  # 줄간격 축소만으로 충분 — 폰트까지 줄이면 과교정
@@ -4636,3 +4638,492 @@ class TestGospelTrailingNote:
         content = _gn_m2j.parse_section(soup, "제1독서")["content"]
         # 수정 전 동작 그대로: 응답 div의 직접 텍스트는 수집되지 않고 안내문은 남는다.
         assert content == f"1 그날 유다 땅에서는 이러한 노래가 불리리라. 주님의 말씀입니다. {_GN_NOTE_TEXT}"
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# [승격 2026-12-11] 화답송 제목·절 묶음 + 높이 조정 최대 줄간격 (SPEC_성인미사 §2.4)
+# 20261213(대림 제3주일) 화답송은 루카 1장 찬가라 제목이 통째로 들어갔고(T1), 넷째 절이 원문에서 두 줄로
+# 나뉘어 '당신 자비를 …' 줄이 별도 슬라이드로 나갔다(T2). 입당송·복음환호송·영성체송은 넘치면 곧바로
+# 줄간격 1.0으로 내려가 1.1이면 충분한 본문도 1.0이 됐다(T3·T4).
+# ═══════════════════════════════════════════════════════════════════════════
+import glob as _pg_glob
+import os as _pg_os
+
+_PG_TITLE = "루카 1,46ㄴ-48.49-50.53-54(◎ 이사 61,10ㄱ 참조)"
+_PG_CONTENT = (
+    "◎ 내 영혼이 내 하느님 안에서 기뻐하네.\n"
+    "○ 내 영혼이 주님을 찬양하고, 내 구원자 하느님 안에서 내 마음 기뻐 뛰노네. 그분이 비천한 당신 종을 "
+    "굽어보셨네. 이제부터 과연 모든 세대가 나를 복되다 하리라. ◎\n"
+    "○ 전능하신 분이 나에게 큰일을 하셨으니, 그 이름은 거룩하신 분이시다. 그분 자비는 세세 대대로 그분을 "
+    "두려워하는 이들에게 미치리라. ◎\n"
+    "○ 굶주린 이를 좋은 것으로 채워 주시고, 부유한 자를 빈손으로 돌려보내셨네.\n"
+    "당신 자비를 기억하시어 당신 종 이스라엘을 돌보셨네. ◎"
+)
+_PG_VERSE4 = ("○\t굶주린 이를 좋은 것으로 채워 주시고, 부유한 자를 빈손으로 돌려보내셨네. "
+              "당신 자비를 기억하시어 당신 종 이스라엘을 돌보셨네. ◎")
+
+
+def _pg_youth_template():
+    found = _pg_glob.glob(_pg_os.path.expanduser("~/OneDrive/PPT 문서/20.청년 미사/1.Template/*.pptx"))
+    if not found:
+        alt = BASE / "reference" / "청년미사" / "Template_토요일 저녁 청년 주일미사_20260822_연중 제21주일.pptx"
+        found = [str(alt)] if alt.is_file() else []
+    if not found:
+        pytest.skip("청년 템플릿 없음")
+    return found[0]
+
+
+def _pg_adult_template():
+    found = _pg_glob.glob(str(BASE / "output" / "20261108" / "Template*.pptx"))
+    if not found:
+        pytest.skip("성인 템플릿(output/20261108) 없음")
+    return found[0]
+
+
+def _pg_load(mass_type):
+    from pptx import Presentation
+    import missa_sections as sec_
+    path = _pg_youth_template() if mass_type == "youth" else _pg_adult_template()
+    prs = Presentation(path)
+    sections = sec_.find_sections(prs, mass_type="youth") if mass_type == "youth" else sec_.find_sections(prs)
+    return prs, sections
+
+
+
+@pytest.fixture(autouse=True)
+def _pg_no_real_powerpoint(request, monkeypatch):
+    """규칙 20: 화답송 절 묶음·높이 조정 단위 테스트(test_psalmgroup_*·test_fitlnspc_*)는 측정을 '실측 불가'로 고정해
+    실제 PowerPoint를 띄우지 않는다. 실측은 test_fitlnspc_real_*만, 가짜 측정 테스트는 자기 안에서 다시 주입한다.
+    다른 회귀 테스트의 기존 동작은 바꾸지 않도록 이 이름들에만 건다."""
+    name = request.node.name
+    if name.startswith(("test_psalmgroup_", "test_fitlnspc_")) and not name.startswith("test_fitlnspc_real_"):
+        import missa_content_updaters as cu
+        monkeypatch.setattr(cu, "_measure_화답송_bottom_emu", lambda prs, slide, shape: (None, "unmeasured"))
+        monkeypatch.setattr(cu, "_measure_fit_bottom_emu", lambda prs, slide, shape: (None, "unmeasured"))
+    yield
+
+
+# ── T1 ────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("title, expected", [
+    (_PG_TITLE, "루카 1"),
+    ("시편 23(22),1-3ㄱ.3ㄴ-4.5.6(◎ 6ㄷㄹ 참조)", "시편 23(22)"),
+    ("이사 12,2-3.4ㄴㄷㄹ.5-6(◎ 6 참조)", "이사 12"),
+    ("다니 3,52ㄱㄴ", "다니 3"),
+    ("시편 95", "시편 95"),
+    ("콤마 없는 제목", "콤마 없는 제목"),
+])
+def test_psalmgroup_title_truncated_at_first_comma(title, expected):
+    from missa_to_json import truncate_psalm_title
+    assert truncate_psalm_title(title) == expected
+
+
+# ── T2 ────────────────────────────────────────────────────────────────────
+def _pg_verse_texts(prs, sections):
+    """화답송 슬라이드마다 본문 도형의 단락 텍스트 목록."""
+    import missa_content_updaters as cu
+    out = []
+    for i in range(sections["화답송_start"], sections["화답송_end"]):
+        sh = cu._화답송_body_shape(prs.slides[i])
+        assert sh is not None, i
+        out.append([p.text for p in sh.text_frame.paragraphs])
+    return out
+
+
+def _pg_title_texts(prs, sections):
+    texts = []
+    for i in range(sections["화답송_start"], sections["화답송_end"]):
+        for sh in prs.slides[i].shapes:
+            if sh.has_text_frame and "화 답 송" in sh.text_frame.text:
+                texts.append(sh.text_frame.text)
+    return texts
+
+
+def test_psalmgroup_adult_continuation_line_joins_previous_verse():
+    """성인(주일): 후렴 슬라이드 1 + 절 슬라이드 3 = 4장. 넷째 절은 이어지는 줄을 띄어쓰기 하나로 붙인 한 단락이고,
+    '당신 자비를'로 시작하는 단독 슬라이드는 없다."""
+    import missa_to_ppt as mtp_
+    prs, sections = _pg_load("adult")
+    flags = mtp_.resolve_mass_flags("adult", "20261213")
+    data = {"화답송": {"title": "루카 1", "content": _PG_CONTENT}}
+    assert mtp_._update_화답송_with_refrain(prs, data, sections, "adult", flags) is True
+    after = mtp_.find_sections(prs)
+    texts = _pg_verse_texts(prs, after)
+    assert len(texts) == 4, texts
+    assert texts[0] == ["◎\t내 영혼이 내 하느님 안에서 기뻐하네."], texts[0]
+    for t in texts[1:]:
+        assert len(t) == 2 and t[0] == "◎\t내 영혼이 내 하느님 안에서 기뻐하네." and t[1].startswith("○\t"), t
+    assert texts[3][1] == _PG_VERSE4, texts[3]
+    assert not any(p.lstrip().startswith("당신 자비를") for t in texts for p in t), texts
+
+
+def test_psalmgroup_youth_continuation_line_joins_previous_verse():
+    """청년: 후렴 슬라이드 없이 절 슬라이드 3장, 마지막 장 ○ 단락이 넷째 절 전체."""
+    import missa_content_updaters as cu
+    import missa_sections as sec_
+    prs, sections = _pg_load("youth")
+    data = {"화답송": {"title": "루카 1", "content": _PG_CONTENT}}
+    assert cu.update_화답송(prs, data, sections) is True
+    after = sec_.find_sections(prs, mass_type="youth")
+    texts = _pg_verse_texts(prs, after)
+    assert len(texts) == 3, texts
+    assert texts[2][-1] == _PG_VERSE4, texts[2]
+    assert not any(p.lstrip().startswith("당신 자비를") for t in texts for p in t), texts
+    assert all("루카 1" in t and "46" not in t for t in _pg_title_texts(prs, after))
+
+
+def test_psalmgroup_only_circle_line_starts_a_new_verse():
+    """SPEC: 절은 ○ 줄부터 다음 ○ 줄 직전까지(끝의 ◎ 포함). 절 뒤에 따로 떨어진 ◎ 줄은 그 절에 붙고 단독 슬라이드가
+    되지 않는다. 첫 ○ 이전의 '또는' 대체 후렴은 버리고 첫 후렴만 쓴다(2026-12-11 SPEC 변경 — 이전 기대값은 대체 후렴까지
+    후렴 단락에 이어 붙인 '후렴. 또는 ◎ 알렐루야.')."""
+    import missa_content_updaters as cu
+    import missa_sections as sec_
+    prs, sections = _pg_load("adult")
+    content = "◎ 후렴.\n또는\n◎ 알렐루야.\n○ 첫 절.\n○ 둘째 절.\n◎ 후렴 다시."
+    cu.update_화답송(prs, {"화답송": {"title": "시편 1", "content": content}}, sections)
+    texts = _pg_verse_texts(prs, sec_.find_sections(prs))
+    assert [t[-1] for t in texts] == ["○\t첫 절.", "○\t둘째 절. ◎ 후렴 다시."], texts
+    assert all(t[0] == "◎\t후렴." for t in texts), texts
+
+
+@pytest.mark.parametrize("section, title, expected", [
+    ("화답송", _PG_TITLE, "루카 1"),
+    ("화답송", "시편 23(22),1-3ㄱ", "시편 23(22)"),
+    ("입당송", "요한 1,6-7; 루카 1,17 참조", "요한 1,6-7; 루카 1,17 참조"),
+    ("영성체송", "마태 16,24 참조", "마태 16,24 참조"),
+    ("입당송", "시편 34(33),9", "시편 34(33)"),
+    ("영성체송", "시편 23(22),1", "시편 23(22)"),
+])
+def test_psalmgroup_first_comma_rule_is_only_for_psalm_section(monkeypatch, section, title, expected):
+    """리뷰 중요 #1: 첫 콤마 규칙은 화답송 제목에만. 입당송·영성체송은 옛 규칙('시편'으로 시작할 때만 자름)."""
+    import missa_to_json as m2j
+    monkeypatch.setattr(m2j, "find_section_block", lambda soup, name: ("h4", "block"))
+    monkeypatch.setattr(m2j, "extract_title_from_h4_span", lambda h4: title)
+    monkeypatch.setattr(m2j, "build_content", lambda block, name: "◎ 본문")
+    assert m2j.parse_section(None, section)["title"] == expected
+
+
+# ── T3 ────────────────────────────────────────────────────────────────────
+def _pg_fit_shape(prs, sections, key):
+    slide = prs.slides[sections[key]]
+    for sh in slide.shapes:
+        if sh.has_text_frame and sh.name.startswith(("직사각형", "Rectangle 3")):
+            return slide, sh
+    raise AssertionError(key)
+
+
+def _pg_lnspcs(shape):
+    import missa_content_updaters as cu
+    from pptx.oxml.ns import qn
+    vals = []
+    for p in shape.text_frame.paragraphs:
+        el = p._p.find(qn("a:pPr") + "/" + qn("a:lnSpc") + "/" + qn("a:spcPct"))
+        vals.append(None if el is None else int(el.get("val")))
+    return vals
+
+
+def _pg_sizes(shape):
+    return [r.font.size for p in shape.text_frame.paragraphs for r in p.runs]
+
+
+def _pg_fake_measure(monkeypatch, fits, log):
+    """fits(줄간격 spcPct, 첫 run pt) → 들어가면 True. 측정 하단 = 경계 ± 1pt."""
+    import missa_content_updaters as cu
+
+    def fake(prs, slide, shape):
+        spc = cu._shape_first_para_line_spacing_pct(shape)
+        pt = cu._shape_first_run_font_size_emu(shape) / 12700
+        log.append((spc, pt))
+        limit = cu._find_last_row_top(slide, prs)
+        return (limit - 12700 if fits(spc, pt) else limit + 12700), "com"
+
+    monkeypatch.setattr(cu, "_measure_fit_bottom_emu", fake)
+
+
+def test_fitlnspc_picks_largest_spacing_that_fits(monkeypatch, capsys):
+    """(a) 템플릿 1.35에서 넘치고 1.15에서 들어가면 1.15(0.1 단위 강하) — 1.0으로 바로 내리지 않는다. 글자 불변."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("adult")
+    slide, sh = _pg_fit_shape(prs, sections, "입당송")
+    assert _pg_lnspcs(sh)[0] == 135000
+    sizes0 = _pg_sizes(sh)
+    log = []
+    _pg_fake_measure(monkeypatch, lambda spc, pt: spc <= 115000, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert [s for s, _ in log] == [135000, 125000, 115000], log
+    assert set(_pg_lnspcs(sh)) == {115000}
+    assert _pg_sizes(sh) == sizes0
+    assert "[높이조정] 줄간격 → 배수 1.15" in capsys.readouterr().out
+
+
+def test_fitlnspc_youth_communion_160_to_110(monkeypatch, capsys):
+    """(d) 청년 영성체송(템플릿 1.6, 40pt): 1.1에서 처음 들어가면 1.1."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("youth")
+    slide, sh = _pg_fit_shape(prs, sections, "영성체송")
+    assert _pg_lnspcs(sh)[0] == 160000
+    log = []
+    _pg_fake_measure(monkeypatch, lambda spc, pt: spc <= 110000, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert [s for s, _ in log] == [160000, 150000, 140000, 130000, 120000, 110000], log
+    assert set(_pg_lnspcs(sh)) == {110000}
+    assert all(sz == 40 * 12700 for sz in _pg_sizes(sh))
+    assert "[높이조정] 줄간격 → 배수 1.1" in capsys.readouterr().out
+
+
+def test_fitlnspc_floor_1_0_then_font_shrinks(monkeypatch, capsys):
+    """(b) 1.0에서도 넘치면 줄간격 1.0 + 글자 1pt씩 축소(기존과 같음)."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("youth")
+    slide, sh = _pg_fit_shape(prs, sections, "영성체송")
+    log = []
+    _pg_fake_measure(monkeypatch, lambda spc, pt: spc == 100000 and pt <= 37, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert [s for s, _ in log][:7] == [160000, 150000, 140000, 130000, 120000, 110000, 100000], log
+    assert log[-1] == (100000, 37.0), log
+    assert set(_pg_lnspcs(sh)) == {100000}
+    assert all(sz == 37 * 12700 for sz in _pg_sizes(sh))
+    assert "줄간격 1.0 + 폰트 37pt" in capsys.readouterr().out
+
+
+def test_fitlnspc_no_overflow_leaves_format_untouched(monkeypatch, capsys):
+    """(c) 안 넘치면 줄간격·글자 크기 모두 그대로, 로그 없음."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("adult")
+    for key in ("입당송", "복음환호송", "영성체송"):
+        slide, sh = _pg_fit_shape(prs, sections, key)
+        from lxml import etree
+        before = etree.tostring(sh.text_frame._txBody, method="c14n")
+        log = []
+        _pg_fake_measure(monkeypatch, lambda spc, pt: True, log)
+        cu._adjust_fit_if_needed(slide, sh, prs)
+        assert len(log) == 1, (key, log)
+        assert etree.tostring(sh.text_frame._txBody, method="c14n") == before, key
+    assert "높이조정" not in capsys.readouterr().out
+
+
+def test_fitlnspc_each_paragraph_steps_down_from_its_own_value(monkeypatch, capsys):
+    """리뷰 중요 #2: 성인 복음환호송(◎1.1/○1.2/◎1.2) — 단락마다 자기 템플릿 값에서 0.1씩 내린다. 첫 단계에서 ○가
+    1.1이 되어 들어가면 ○는 1.1(1.0으로 바로 떨어지지 않음), 첫 ◎(1.1)는 1.0."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("adult")
+    slide, sh = _pg_fit_shape(prs, sections, "복음환호송")
+    assert _pg_lnspcs(sh) == [110000, 120000, 120000]
+    sizes0 = _pg_sizes(sh)
+    log = []
+
+    def fake(prs_, slide_, shape):
+        vals = _pg_lnspcs(shape)
+        log.append(vals)
+        limit = cu._find_last_row_top(slide_, prs_)
+        return (limit - 12700 if vals[1] <= 110000 else limit + 12700), "com"
+
+    monkeypatch.setattr(cu, "_measure_fit_bottom_emu", fake)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert log == [[110000, 120000, 120000], [100000, 110000, 110000]], log
+    assert _pg_lnspcs(sh) == [100000, 110000, 110000]
+    assert _pg_sizes(sh) == sizes0
+    assert "[높이조정]" in capsys.readouterr().out
+
+
+def test_fitlnspc_all_paragraphs_reach_1_0_before_font_shrinks(monkeypatch):
+    """모든 단락이 1.0에 닿을 때까지 글자를 줄이지 않고, 1.0 이하였던 단락은 그대로 둔다. 글자 축소는 ○ 단락만
+    (2026-12-11 SPEC 변경 — 이전엔 첫 run ◎ 36pt 기준 전 run 축소였으므로 측정 기준을 ○ 단락 크기로 바꿨다)."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("adult")
+    slide, sh = _pg_fit_shape(prs, sections, "복음환호송")
+    cu._set_para_line_spacing(sh.text_frame.paragraphs[0], 90000)   # ◎ 0.9 — 올리지 않는다
+    log = []
+
+    def fake(prs_, slide_, shape):
+        vals = _pg_lnspcs(shape)
+        pt = shape.text_frame.paragraphs[1].runs[-1].font.size / 12700
+        log.append((vals, pt))
+        limit = cu._find_last_row_top(slide_, prs_)
+        return (limit - 12700 if pt <= 31 else limit + 12700), "com"
+
+    monkeypatch.setattr(cu, "_measure_fit_bottom_emu", fake)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert [v for v, _ in log] == [[90000, 120000, 120000], [90000, 110000, 110000],
+                                   [90000, 100000, 100000], [90000, 100000, 100000]], log
+    assert [pt for _, pt in log] == [32.0, 32.0, 32.0, 31.0], log
+    assert sh.text_frame.paragraphs[0].runs[0].font.size == 36 * 12700   # ◎ 후렴은 그대로
+    assert _pg_lnspcs(sh) == [90000, 100000, 100000]
+
+
+def test_fitlnspc_estimate_fallback_when_com_unavailable(monkeypatch):
+    """COM이 안 되면 기존 추정치(_FIT_HEIGHT_SAFETY_MARGIN 포함)로 같은 단계를 판정한다: 추정상 들어가는
+    가장 큰 줄간격을 고르고, 추정상 템플릿 줄간격에서 이미 들어가면 무변경."""
+    import missa_content_updaters as cu
+    monkeypatch.setattr(cu, "_measure_fit_bottom_emu", lambda prs, slide, shape: (None, "unmeasured"))
+    prs, sections = _pg_load("youth")
+    slide, sh = _pg_fit_shape(prs, sections, "영성체송")
+    cu._set_single_para_text(sh.text_frame, (
+        "주님이 말씀하신다. 누구든지 사람들 앞에서 나를 안다고 증언하면, "
+        "나도 하늘에 계신 내 아버지 앞에서 그를 안다고 증언하리라."))
+    available = cu._find_last_row_top(slide, prs) - sh.top
+    n = cu._estimate_text_lines(sh.text_frame.text, 40 * 12700, sh.width)
+
+    def est(spc):
+        return int(n * 40 * (spc / 100000) * 12700 * cu._FIT_HEIGHT_SAFETY_MARGIN)
+
+    assert est(160000) > available   # 전제: 템플릿 줄간격에선 넘친다
+    expected = next(s for s in range(150000, 99999, -10000) if est(s) <= available)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert set(_pg_lnspcs(sh)) == {expected}
+    assert all(sz == 40 * 12700 for sz in _pg_sizes(sh))
+
+
+def test_fitlnspc_template_at_or_below_1_0_spacing_is_not_raised(monkeypatch):
+    """템플릿 줄간격이 1.0 이하이면 줄간격을 키우지 않고 곧바로 글자 축소로 간다."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("youth")
+    slide, sh = _pg_fit_shape(prs, sections, "영성체송")
+    cu._set_shape_all_para_line_spacing(sh, 90000)
+    log = []
+    _pg_fake_measure(monkeypatch, lambda spc, pt: pt <= 39, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert all(s == 90000 for s, _ in log), log
+    assert set(_pg_lnspcs(sh)) == {90000}
+    assert all(sz == 39 * 12700 for sz in _pg_sizes(sh))
+
+
+# ── T4 (실제 PowerPoint) ──────────────────────────────────────────────────
+_PG_LONG_COMMUNION = (
+    "주님이 말씀하신다. 누구든지 사람들 앞에서 나를 안다고 증언하면, 나도 하늘에 계신 내 아버지 앞에서 "
+    "그를 안다고 증언하리라. 내 살을 먹고 내 피를 마시는 사람은 내 안에 머무르고 나도 그 사람 안에 머무른다."
+)
+
+
+@pytest.mark.skipif(
+    not __import__("importlib.util").util.find_spec("win32com"), reason="pywin32 없음")
+@pytest.mark.parametrize("mass_type", ["adult", "youth"])
+def test_fitlnspc_real_powerpoint_communion_within_limit(mass_type):
+    """(T4) 실제 COM: 긴 영성체송 → 하단 전례문 줄 침범 없음, 줄간격 ≥ 1.0."""
+    import ppt_com_verify as com
+    import missa_reading_layout as rl
+    import missa_content_updaters as cu
+    if not com.is_available() or not rl._com_verification_enabled():
+        pytest.skip("PowerPoint COM 사용 불가")
+    prs, sections = _pg_load(mass_type)
+    cu.update_영성체송(prs, {"영성체송": {"content": _PG_LONG_COMMUNION}}, sections)
+    slide, sh = _pg_fit_shape(prs, sections, "영성체송")
+    bottom, src = cu._measure_fit_bottom_emu(prs, slide, sh)
+    assert src == "com"
+    assert bottom <= cu._find_last_row_top(slide, prs), (bottom, mass_type)
+    assert all(v is not None and v >= 100000 for v in _pg_lnspcs(sh)), _pg_lnspcs(sh)
+
+# ── 대체 후렴 제거 + 복음환호송·입당송 글자 축소 (2026-12-11, SPEC_성인미사 §2.4, PLAN 7·9 / seam T5·T6) ──
+# progression에서 승격. 이름 접두(test_psalmgroup_/test_fitlnspc_)로 _pg_no_real_powerpoint가 실제 PowerPoint를 막는다(규칙 20).
+_AR_CONTENT_20261102 = (
+    "◎ 주님은 나의 빛, 나의 구원이시다.\n또는\n◎ 저는 산 이들의 땅에서 주님의 어지심을 보리라 믿나이다.\n"
+    "○ 주님은 나의 빛, 나의 구원. 나 누구를 두려워하랴? 주님은 내 생명의 요새. 나 누구를 무서워하랴? ◎\n"
+    "○ 주님께 청하는 오직 한 가지, 나 그것을 얻고자 하니, 내 한평생 주님의 집에 살며, 주님의 아름다움 바라보고, "
+    "그분의 성전 우러러보는 것이라네. ◎\n"
+    "○ 주님, 부르짖는 제 소리 들어 주소서. 자비를 베푸시어 응답하소서. 제가 당신 얼굴을 찾고 있나이다. "
+    "당신 얼굴 제게서 감추지 마소서. ◎\n"
+    "○ 저는 산 이들의 땅에서, 주님의 어지심을 보리라 믿나이다. 주님께 바라라. 힘내어 마음을 굳게 가져라. "
+    "주님께 바라라. ◎"
+)
+_AR_REFRAIN = "◎\t주님은 나의 빛, 나의 구원이시다."
+
+
+def test_psalmgroup_altrefrain_adult_drops_alternative_refrain_on_every_slide_and_refrain_slide():
+    """T5 성인(주일 플래그로 후렴 슬라이드 포함): 후렴 슬라이드 1 + 절 4 = 5장, 모든 장 ◎ 단락 = 첫 후렴만."""
+    import missa_to_ppt as mtp_
+    prs, sections = _pg_load("adult")
+    flags = mtp_.resolve_mass_flags("adult", "20261213")
+    data = {"화답송": {"title": "시편 27(26)", "content": _AR_CONTENT_20261102}}
+    assert mtp_._update_화답송_with_refrain(prs, data, sections, "adult", flags) is True
+    texts = _pg_verse_texts(prs, mtp_.find_sections(prs))
+    assert len(texts) == 5, texts
+    assert texts[0] == [_AR_REFRAIN], texts[0]
+    for t in texts[1:]:
+        assert len(t) == 2 and t[0] == _AR_REFRAIN and t[1].startswith("○\t"), t
+    assert not any("또는" in p or "산 이들의 땅에서 주님의" in p for t in texts for p in t), texts
+
+
+def test_psalmgroup_altrefrain_youth_drops_alternative_refrain():
+    """T5 청년: 절 4장, 모든 장 ◎ 단락 = 첫 후렴만."""
+    import missa_content_updaters as cu
+    import missa_sections as sec_
+    prs, sections = _pg_load("youth")
+    data = {"화답송": {"title": "시편 27(26)", "content": _AR_CONTENT_20261102}}
+    assert cu.update_화답송(prs, data, sections) is True
+    texts = _pg_verse_texts(prs, sec_.find_sections(prs, mass_type="youth"))
+    assert len(texts) == 4, texts
+    for t in texts:
+        assert t[0] == _AR_REFRAIN and t[-1].startswith("○\t"), t
+    assert not any("또는" in p for t in texts for p in t), texts
+
+
+def test_psalmgroup_altrefrain_only_lines_before_first_circle_are_dropped():
+    """'또는'은 첫 ○ 이전에서만 대체 후렴 표지다 — 절 안/뒤의 줄은 기존처럼 앞 절에 붙는다."""
+    import missa_content_updaters as cu
+    import missa_sections as sec_
+    prs, sections = _pg_load("adult")
+    content = "◎ 후렴.\n또는\n◎ 알렐루야.\n○ 첫 절.\n또는 이어지는 줄.\n○ 둘째 절."
+    cu.update_화답송(prs, {"화답송": {"title": "시편 1", "content": content}}, sections)
+    texts = _pg_verse_texts(prs, sec_.find_sections(prs))
+    assert [t[-1] for t in texts] == ["○\t첫 절. 또는 이어지는 줄.", "○\t둘째 절."], texts
+    assert all(t[0] == "◎\t후렴." for t in texts), texts
+
+
+# ── T6: 높이 조정 글자 축소 — ○ 단락만 ────────────────────────────────────
+def _ar_para_sizes(shape):
+    return [[r._r.find(_cu_qn("a:rPr")).get("sz") for r in p.runs] for p in shape.text_frame.paragraphs]
+
+
+def _ar_fake_fit_by_circle_size(monkeypatch, max_pt, log):
+    """○ 단락(없으면 첫 단락) 마지막 run 크기가 max_pt 이하이면 들어감."""
+    import missa_content_updaters as cu
+
+    def fake(prs_, slide_, shape):
+        paras = shape.text_frame.paragraphs
+        target = next((p for p in paras if p.text.lstrip().startswith("○")), paras[0])
+        pt = int(target.runs[-1]._r.find(_cu_qn("a:rPr")).get("sz")) / 100
+        log.append((_pg_lnspcs(shape), pt))
+        limit = cu._find_last_row_top(slide_, prs_)
+        return (limit - 12700 if pt <= max_pt else limit + 12700), "com"
+
+    monkeypatch.setattr(cu, "_measure_fit_bottom_emu", fake)
+
+
+def test_fitlnspc_shrinkcircle_adult_gospel_acclamation_shrinks_only_circle_paragraph(monkeypatch):
+    """성인 복음환호송(◎/○/◎): 줄간격 1.0까지 내려도 넘치면 ○ 단락 run만 같은 크기로 줄이고 ◎ 단락은 그대로."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("adult")
+    slide, sh = _pg_fit_shape(prs, sections, "복음환호송")
+    before = _ar_para_sizes(sh)
+    assert before[1] == ["3200"] * len(before[1])
+    log = []
+    _ar_fake_fit_by_circle_size(monkeypatch, 30, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    after = _ar_para_sizes(sh)
+    assert after[0] == before[0] and after[2] == before[2], (before, after)
+    assert after[1] == ["3000"] * len(before[1]), after
+    assert _pg_lnspcs(sh) == [100000, 100000, 100000]
+    assert [pt for _v, pt in log][-3:] == [32.0, 31.0, 30.0], log
+
+
+def test_fitlnspc_shrinkcircle_youth_gospel_acclamation_circle_only_shape_shrinks(monkeypatch):
+    """청년 복음환호송(○ 단락 하나): 그 단락 run 전부(라벨·탭·본문) 같은 크기로 줄어든다."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("youth")
+    slide, sh = _pg_fit_shape(prs, sections, "복음환호송")
+    n = len(_ar_para_sizes(sh)[0])
+    log = []
+    _ar_fake_fit_by_circle_size(monkeypatch, 30, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert _ar_para_sizes(sh) == [["3000"] * n]
+
+
+def test_fitlnspc_shrinkcircle_adult_introit_without_circle_shrinks_all_runs(monkeypatch):
+    """○ 단락이 없는 입당송(◎로 시작)은 기존처럼 전 run을 줄인다."""
+    import missa_content_updaters as cu
+    prs, sections = _pg_load("adult")
+    slide, sh = _pg_fit_shape(prs, sections, "입당송")
+    log = []
+    _ar_fake_fit_by_circle_size(monkeypatch, 33, log)
+    cu._adjust_fit_if_needed(slide, sh, prs)
+    assert {sz for p in _ar_para_sizes(sh) for sz in p} == {"3300"}

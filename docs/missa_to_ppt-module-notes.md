@@ -88,6 +88,15 @@ Graph 미러링(`_mirror_onedrive_folder`/`_resolve_onedrive_folder`)과 그 K1/
 (`update_*`/`replace_*` 함수들). 청년미사 성가 5종×4출처 통합은 `replace_성가_youth()`/
 `resolve_youth_hymn_pptx()`가 담당(청년미사 §참고).
 
+**화답송 절 묶음·높이 조정(2026-12-11, SPEC_성인미사 §2.4, 성인·청년 공통)**: `update_화답송`은 첫 줄 이후 `○`로 시작하지
+않는 줄을 앞 절에 이어 붙인다(이어지는 줄·따로 떨어진 ◎ 줄이 단독 슬라이드가 되지 않게). `_adjust_fit_if_needed`는 침범 시
+단락마다 자기 템플릿 줄간격에서 0.1씩 내려 들어가는 가장 큰 값을 고르고(하한 1.0), 그래도 넘치면 글자를 1pt씩 줄인다.
+판정은 `_fit_bottom_emu`(COM 실측 `_measure_fit_bottom_emu` → 없으면 `_FIT_HEIGHT_SAFETY_MARGIN` 추정). COM 하단 실측은
+화답송 넘침 보정과 함께 `_measure_shape_bottom_emu(prs, slide, shape, label)` 한 곳에 있다. 제목 첫 콤마 규칙은
+`missa_to_json.parse_section`이 화답송에만 적용한다. 첫 `○` 이전의 `또는` 줄과 대체 후렴 줄은 버린다(첫 후렴만 — 부활 시기
+`또는 ◎ 알렐루야.`도 포함). 글자 축소는 화답송(`_fit_화답송_verse_to_slide`)·복음환호송(`_adjust_fit_if_needed`) 모두 ○ 단락의 run을
+`_set_para_all_run_size_pt`로 같은 크기로 맞춰 줄이고 ◎ 단락은 두며, ○ 단락이 없는 입당송·영성체송만 전 run을 줄인다.
+
 ## `missa_psalm_score_image.py` — 화답송 악보 이미지 변환
 
 화답송 악보 원본 이미지(PNG/JPG) → 슬라이드 변환. 순수 함수 묶음,

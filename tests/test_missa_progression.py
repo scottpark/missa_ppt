@@ -3520,7 +3520,8 @@ def _psalmfmt_install_fake_measure(monkeypatch, k_110, k_100, log):
 
 
 def test_psalmfmt_overflow_order_linespacing_then_body_only(monkeypatch):
-    """(b) 넘치면 ○ 줄간격 1.0이 먼저, 그다음 ○ 본문만 1pt씩. ◎ 단락·○ 라벨은 끝까지 불변."""
+    """(b) 넘치면 ○ 줄간격 1.0이 먼저, 그다음 ○ 글자 1pt씩. ◎ 단락은 끝까지 불변. 2026-12-11부터 ○ 라벨도 본문과
+    같은 크기로 함께 줄어든다(SPEC §2.4 변경 — 이전 기대값은 '라벨 30pt 불변')."""
     mtp_, prs, sections, data = _psalmfmt_load()
     log = []
     # 32pt·1.1 → 432pt(초과), 32pt·1.0 → 400pt(초과), 본문 29pt·1.0 → 370.7pt(경계 378.3pt 이내)
@@ -3530,7 +3531,8 @@ def test_psalmfmt_overflow_order_linespacing_then_body_only(monkeypatch):
     assert after["화답송_end"] - after["화답송_start"] == 1
     assert [(l, b) for l, b, _r, _lab in log] == [
         (110000, 32.0), (100000, 32.0), (100000, 31.0), (100000, 30.0), (100000, 29.0)], log
-    assert all(r == 3700 and lab == 3000 for _l, _b, r, lab in log), log     # ◎·라벨은 한 번도 안 바뀜
+    assert all(r == 3700 for _l, _b, r, _lab in log), log     # ◎는 한 번도 안 바뀜
+    assert [lab for _l, _b, _r, lab in log] == [3000, 3000, 3100, 3000, 2900], log   # 라벨 = 본문 크기
     (_s, sh), = _psalmfmt_shapes(prs, after)
     paras = sh.text_frame.paragraphs
     assert _psalmfmt_lnspc(paras[1]) == 100000
@@ -3552,7 +3554,8 @@ def test_psalmfmt_linespacing_alone_is_enough_when_it_fits(monkeypatch):
 
 
 def test_psalmfmt_floor_16pt_then_warning(monkeypatch, capsys):
-    """(b) 하한 16pt까지 줄여도 넘치면 16pt에서 멈추고 [경고]를 출력한다. ◎·라벨은 불변."""
+    """(b) 하한 16pt까지 줄여도 넘치면 16pt에서 멈추고 [경고]를 출력한다. ◎는 불변, ○ 라벨은 본문과 같이 16pt
+    (2026-12-11 SPEC 변경)."""
     mtp_, prs, sections, data = _psalmfmt_load()
     log = []
     _psalmfmt_install_fake_measure(monkeypatch, k_110=100.0, k_100=100.0, log=log)  # 항상 초과
@@ -3562,7 +3565,8 @@ def test_psalmfmt_floor_16pt_then_warning(monkeypatch, capsys):
     (_s, sh), = _psalmfmt_shapes(prs, mtp_.find_sections(prs))
     assert _psalmfmt_para_sizes(sh.text_frame.paragraphs[1])[2][1] == 1600
     assert min(b for _l, b, _r, _lab in log) == 16.0
-    assert all(r == 3700 and lab == 3000 for _l, _b, r, lab in log)
+    assert all(r == 3700 for _l, _b, r, _lab in log)
+    assert {sz for _t, sz in _psalmfmt_para_sizes(sh.text_frame.paragraphs[1])} == {1600}
 
 
 def test_psalmfmt_never_grows_font_beyond_template(monkeypatch):
@@ -3605,6 +3609,8 @@ def _psalm_no_real_powerpoint(request, monkeypatch):
         return
     import missa_content_updaters as cu
     monkeypatch.setattr(cu, "_measure_화답송_bottom_emu", lambda prs, slide, shape: (None, "unmeasured"))
+    # 입당송·복음환호송·영성체송 높이 조정도 2026-12-11부터 COM 실측을 쓴다 — 같은 이유로 추정 경로로 고정한다.
+    monkeypatch.setattr(cu, "_measure_fit_bottom_emu", lambda prs, slide, shape: (None, "unmeasured"))
     yield
 
 
@@ -4427,3 +4433,32 @@ def test_rprorder_white_run_without_rpr_unchanged_behavior():
     r = _rpr_parse(f'<a:r xmlns:a="{_RPR_A}"><a:t>x</a:t></a:r>')
     out = _rpr_rl._white_run("가", r)
     assert out.find(f"{{{_RPR_A}}}rPr") is None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# ○ 라벨·본문 같은 크기 축소 — 화답송 (대체 후렴·복음환호송 테스트는 회귀로 승격, 2026-12-11, SPEC_성인미사 §2.4, PLAN 항목 7~9 / seam T5·T6)
+# 20261102(위령의 날) 화답송은 첫 ○ 앞에 '또는' + 대체 후렴이 있어 모든 장 ◎ 단락에 대체 후렴까지 붙었다.
+# 글자 축소 단계는 ○ 라벨·본문을 같은 크기로 함께 줄이고 ◎ 단락은 건드리지 않는다.
+# 측정은 이 파일의 autouse(_psalm_no_real_powerpoint)가 '실측 불가'로 고정하고, 가짜 측정이 필요한 테스트는
+# 자기 안에서 다시 주입한다(규칙 20 — 실제 PowerPoint를 띄우지 않는다).
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ── T6: 화답송 글자 축소 — ○ 라벨·본문 같은 크기 ───────────────────────────
+def test_shrinkcircle_psalm_label_and_body_shrink_together(monkeypatch):
+    """줄간격 1.0에서도 넘치면 ○ 단락 모든 run(라벨 ○·탭·본문)을 같은 크기로 1pt씩. 첫 단계에서 라벨 30→31pt는
+    SPEC상 의도된 동작. ◎ 단락 37pt·run 개수·라벨/탭/본문 경계는 그대로."""
+    mtp_, prs, sections, data = _psalmfmt_load()
+    log = []
+    _psalmfmt_install_fake_measure(monkeypatch, k_110=11.0, k_100=10.0, log=log)   # 본문 29pt·1.0에서 들어감
+    mtp_.update_화답송(prs, _psalmfmt_one_verse(data), sections)
+    after = mtp_.find_sections(prs)
+    assert [(l, b, lab) for l, b, _r, lab in log] == [
+        (110000, 32.0, 3000), (100000, 32.0, 3000), (100000, 31.0, 3100), (100000, 30.0, 3000),
+        (100000, 29.0, 2900)], log
+    assert all(r == 3700 for _l, _b, r, _lab in log), log
+    (_s, sh), = _psalmfmt_shapes(prs, after)
+    paras = sh.text_frame.paragraphs
+    assert {sz for _t, sz in _psalmfmt_para_sizes(paras[0])} == {3700}
+    runs = _psalmfmt_para_sizes(paras[1])
+    assert [t for t, _sz in runs[:2]] == ["○", "\t"], runs
+    assert len(runs) >= 3 and {sz for _t, sz in runs} == {2900}, runs
